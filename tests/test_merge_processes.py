@@ -229,6 +229,9 @@ class TestProcesses(merge_helpers.ShopCase):
                 self.setUp()
                 self.signalled(signal.SIGTERM, moment, ["true"])
 
+    def test_a_signal_lets_nothing_in_where_there_are_no_tests(self):
+        self.signalled(signal.SIGTERM, "the checkout to combine in has just been made", [])
+
     def test_a_signal_while_clearing_up_after_a_run(self):
         leave = "exec 9>%s; sleep 600 & echo started >&9" % self.alive.quoted
         self.signalled(signal.SIGTERM, "the first process of a finished run has been stopped", [leave])

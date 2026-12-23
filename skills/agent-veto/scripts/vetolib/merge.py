@@ -5,13 +5,14 @@ Everything is imported here at the top: a batch may bring in a new veto while th
 
 import contextlib
 import os
+import shlex
 import signal
 import subprocess
 import time
 from typing import NamedTuple
 
 from vetolib import config, door, leaks
-from vetolib.repo import Attention
+from vetolib.repo import IN_TEMPORARY, Attention
 from vetolib.state import State, timestamp
 
 TAIL_LINES = 30
@@ -29,6 +30,8 @@ REASONS = {
                  "files, then hand it in again."),
     "tests": ("tests failed", "Merge the main branch into the branch, make the tests pass, then hand it in "
               "again."),
+    "withdrawn": ("withdrawn, its branch was deleted", "Nothing to fix. If it is still wanted, make the "
+                  "branch again at that commit and hand it in."),
 }
 
 
@@ -41,14 +44,14 @@ class Run(NamedTuple):
 
 
 def run(repo, args):
-    settings = config.load(repo)
     state = State(repo)
-    # What this command answers for: (branch, commit, its record if it was refused right away).
+    # What this command answers for: (branch, commit, when it was handed in, its record if it was
+    # refused right away).
     if args.branches:
         mine = [_hand_in(repo, state, branch) for branch in dict.fromkeys(args.branches)]
     else:
-        mine = [(entry["branch"], entry["commit"], None) for entry in state.waiting()]
-    seen = {}  # the drafts that our rounds looked at, whoever handed them in
+        mine = [(entry["branch"], entry["commit"], entry["at"], None) for entry in state.waiting()]
+    seen = {}  # the drafts that our rounds looked at, whoever handed them in: (branch, commit) -> when
     try:
         with state.lock():
             while True:
@@ -56,7 +59,8 @@ def run(repo, args):
                 waiting = state.waiting()
                 if not waiting:
                     break
-                seen.update(dict.fromkeys((entry["branch"], entry["commit"]) for entry in waiting))
+                settings = config.load(repo)  # anew: what a change has to pass may have changed meanwhile
+                seen.update({(entry["branch"], entry["commit"]): entry["at"] for entry in waiting})
                 with _stoppable() as told:
                     _round(repo, state, settings, waiting, told)
     except (Attention, KeyboardInterrupt) as stopped:
@@ -73,21 +77,24 @@ def run(repo, args):
 
 def _hand_in(repo, state, branch):
     """Queue what `branch` stands at, unless that can be refused at once. Needs no lock."""
-    commit = repo.rev("refs/heads/" + branch)
+    commit = repo.branch_tip(branch)
     if commit is None:
-        return branch, None, _send_back(state, branch, None, "missing")
+        return branch, None, None, _send_back(state, branch, None, "missing")
     files = _uncommitted(repo, branch)
     if files:
-        return branch, commit, _send_back(state, branch, commit, "uncommitted", files)
-    state.hand_in(branch, commit)
-    return branch, commit, None
+        return branch, commit, None, _send_back(state, branch, commit, "uncommitted", files)
+    return branch, commit, state.hand_in(branch, commit)["at"], None
 
 
 def _uncommitted(repo, branch):
     """The files that are not committed in the worktrees of `branch`, new ones included."""
     files = []
     for worktree in repo.worktrees():
-        if worktree.branch != branch or not worktree.exists:
+        if worktree.branch != branch:
+            continue
+        if not worktree.exists:
+            print("Warning: the workspace of %s at %s is not there, so files that are not committed there "
+                  "could not be checked." % (branch, worktree.path), flush=True)
             continue
         fields = iter(repo.git("--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal",
                                cwd=worktree.path).split("\0"))
@@ -114,13 +121,17 @@ def _refuse(state, entry, why, detail=(), log=None):
 
 def _round(repo, state, settings, waiting, told):
     """Settle at least one of the waiting drafts. Call while holding state.lock()."""
-    base = repo.rev("refs/heads/" + repo.base)
+    base = repo.branch_tip(repo.base)
     answered = {(e["branch"], e["commit"]): e["at"] for e in state.entries() if e["kind"] == "back"}
     ready = []
     for entry in waiting:
         if (repo.is_ancestor(entry["commit"], base)
                 or answered.get((entry["branch"], entry["commit"]), "") > entry["at"]):
             state.drop(entry)  # settled already: an earlier run stopped before clearing it
+            continue
+        if repo.branch_tip(entry["branch"]) is None:
+            _refuse(state, entry, "withdrawn",
+                    ["git branch %s %s" % (shlex.quote(entry["branch"]), entry["commit"])])
             continue
         found = leaks.find(repo, base, entry["commit"], settings.secrets_ok)
         if found:
@@ -139,6 +150,7 @@ def _round(repo, state, settings, waiting, told):
         _test_and_let_in(repo, state, settings, batch, heads, told)
     else:
         print("No test command is configured; letting in without a test run: %s" % _names(batch), flush=True)
+        _stop_if(told)
         _let_in(repo, state, heads, batch, tested=False)
 
 
@@ -155,7 +167,7 @@ def _combine(repo, state, base, ready):
             files = repo.combine(checkout, entry["branch"], entry["commit"])
             if not files:
                 batch.append(entry)
-                heads.append(repo.git("rev-parse", "HEAD", cwd=checkout))
+                heads.append(repo.git(*IN_TEMPORARY, "rev-parse", "HEAD", cwd=checkout))
             elif not batch:
                 _refuse(state, entry, "conflict", files)
     return batch, heads
@@ -175,14 +187,24 @@ def _check_room(repo, old, new):
     if done.returncode:
         raise Attention(
             "the checkout of %s at %s cannot take the new commits, so nothing was tested or moved and the "
-            "queue stays. Git says:\n%s\nThe files may be left over from a git merge or git pull that the "
-            "door refused. Clear those away first, before anything is let in: there, run git merge --abort, "
-            "or, when Git says there is no merge to abort, git read-tree -m -u <to> <from> with the two "
-            "commits that the door printed. If those are gone: <from> is where %s stands, %s, and for <to> "
-            "try the commits of the branch that was merged, newest first, until git status shows none of its "
-            "files; a wrong one is refused or puts back only a part, and nothing is lost. If it names files "
-            "of the owner's own, the owner has to let them in (veto allow) or move them away. Then run veto "
-            "merge again." % (repo.base, home, done.stderr.strip(), repo.base, old))
+            "queue stays. Git says:\n%s\n%s Then run veto merge again."
+            % (repo.base, home, done.stderr.strip(), _how_to_clear(repo, home, old)))
+
+
+def _how_to_clear(repo, home, main):
+    """What to do about the files in the way in the checkout `home`. `main` is where main stands."""
+    left = repo.left_by_merge(home)
+    if left:
+        name, commit = left
+        return ("The index there holds exactly what %s does at %s: a git merge or git pull that the door "
+                "refused left it there. This puts the checkout back:\n    git -C %s read-tree -m -u %s %s\n"
+                % (name, commit[:12], shlex.quote(str(home)), commit, main))
+    return ("The files may be left over from a git merge or git pull that the door refused. Clear those away "
+            "first, before anything is let in: there, run git merge --abort, or, when Git says there is no "
+            "merge to abort, git read-tree -m -u <to> <from> with the two commits that the door printed "
+            "(<from> is where %s stands, %s). Use only the two commits that the door printed: if you cannot "
+            "find them, touch nothing and ask the owner. If Git names files of the owner's own, the owner has "
+            "to let them in (veto allow) or move them away." % (repo.base, main))
 
 
 def _test_and_let_in(repo, state, settings, batch, heads, told):
@@ -331,13 +353,17 @@ def _how_it_is_in(repo, record, commit):
     return words
 
 
-def _outcome(repo, state, record, branch, commit):
-    """What became of one draft: (the words for it, its "back" record if it was sent back)."""
+def _outcome(repo, state, record, branch, commit, since):
+    """What became of one draft: (the words for it, its "back" record if it was sent back).
+
+    `since` is when it was handed in: what was said about it before that was about another time.
+    """
     words = commit and _how_it_is_in(repo, record, commit)
     if words:
         return words, None
     for entry in reversed(record):
-        if entry["kind"] == "back" and (entry["branch"], entry["commit"]) == (branch, commit):
+        if (entry["kind"] == "back" and (entry["branch"], entry["commit"]) == (branch, commit)
+                and entry["at"] > since):
             return "sent back: " + REASONS[entry["why"]][0], entry
     if any((e["branch"], e["commit"]) == (branch, commit) for e in state.waiting()):
         return "still waiting in the queue", None
@@ -348,17 +374,17 @@ def _report(repo, state, mine, seen):
     """Print the results, the reasons of those sent back last. Returns the exit code."""
     record = state.entries()
     sent_back = []
-    for branch, commit, refused in mine:
+    for branch, commit, since, refused in mine:
         if refused:  # also when the commit is in main: what was to be handed in is not committed
             words, back = "sent back: " + REASONS[refused["why"]][0], refused
         else:
-            words, back = _outcome(repo, state, record, branch, commit)
+            words, back = _outcome(repo, state, record, branch, commit, since)
         print("%s: %s" % (branch, words))
         if back:
             sent_back.append(back)
-    answered_for = {(branch, commit) for branch, commit, _ in mine}
-    others = ["%s (%s)" % (branch, _outcome(repo, state, record, branch, commit)[0])
-              for branch, commit in seen if (branch, commit) not in answered_for]
+    answered_for = {(branch, commit) for branch, commit, _, _ in mine}
+    others = ["%s (%s)" % (branch, _outcome(repo, state, record, branch, commit, since)[0])
+              for (branch, commit), since in seen.items() if (branch, commit) not in answered_for]
     if others:
         print("Also handled, handed in by others: %s" % ", ".join(others))
     if not mine and not seen:
