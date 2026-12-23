@@ -15,6 +15,7 @@ from pathlib import Path
 from vetolib.repo import NO_HOOKS
 
 SWEPT_COMMANDS = ("merge", "allow")
+TEMPORARY = ".veto-tmp-"  # how the name of a file begins that is still being written
 
 
 def timestamp():
@@ -22,12 +23,22 @@ def timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _write_json(path, data):
-    """Replace `path` as a whole: after a power cut it holds the old content or the new one."""
+def replace_file(path, data, mode=None):
+    """Write `data` to `path` as a whole: after a power cut it holds the old content or the new one.
+
+    Args:
+        mode: the permissions of the file; those of any new file when None.
+
+    A cut while it is being written leaves a temporary file beside `path`, under a name of its own
+    that no other writer uses, for remove_temporary_files() to clear away later.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(prefix=".", dir=path.parent)
+    temporary = path.parent / (TEMPORARY + secrets.token_hex(8))
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     with os.fdopen(handle, "wb") as file:
-        file.write(json.dumps(data).encode() + b"\n")
+        if mode is not None:
+            os.fchmod(file.fileno(), mode)
+        file.write(data)
         file.flush()
         os.fsync(file.fileno())
     os.replace(temporary, path)
@@ -36,6 +47,17 @@ def _write_json(path, data):
         os.fsync(directory)
     finally:
         os.close(directory)
+
+
+def remove_temporary_files(folders):
+    """Remove what a cut left in `folders`. Call only while holding State.lock()."""
+    for folder in folders:
+        for path in folder.glob(TEMPORARY + "*"):
+            path.unlink(missing_ok=True)
+
+
+def _write_json(path, data):
+    replace_file(path, json.dumps(data).encode() + b"\n", 0o600)
 
 
 def _read_json(path):

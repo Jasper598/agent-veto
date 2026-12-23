@@ -169,5 +169,39 @@ class Found(Installing):
         self.assertEqual(snapshot(project.root), before)
 
 
+class TemporaryFiles(Installing):
+    def test_what_a_cut_left_goes_with_init_or_uninstall_and_nothing_else_does(self):
+        project, linked = self.messy()
+        self.init(project)
+        folders = (project.root / ".shared_agent", project.root / ".husky/_", linked / ".husky/_",
+                   project.root / ".git/info", project.root / ".git")
+        for command in (self.init, self.uninstall):
+            ours = [folder / ".veto-tmp-0123456789abcdef" for folder in folders]
+            theirs = [project.root / ".veto-tmp-in-a-folder-veto-does-not-write",
+                      project.root / ".husky/_/.veto-notes", project.root / ".shared_agent/plan.veto-tmp"]
+            for path in ours + theirs:
+                path.write_text("half")
+            command(project)
+            self.assertEqual([path for path in ours if path.exists()], [])
+            self.assertEqual([path for path in theirs if not path.exists()], [])
+            for path in theirs:
+                path.unlink()
+
+
+class OneWorktreeOpen(Installing):
+    def test_neither_init_nor_status_calls_the_door_locked(self):
+        project = self.scene()
+        self.init(project)
+        linked = project.worktree("login")
+        # The hook is where it belongs; only here it is told to guard another branch.
+        project.git("config", "extensions.worktreeConfig", "true")
+        project.git("config", "--worktree", "agent-veto.base", "elsewhere", cwd=linked)
+        status = project.veto("status")
+        self.assertEqual(status.returncode, 2, status.stdout + status.stderr)
+        for out in (status.stdout + status.stderr, self.init(project, code=2)):
+            self.assertIn("in %s the self-test was not refused" % linked, out)
+            self.assertNotIn("door: locked", out)
+
+
 if __name__ == "__main__":
     unittest.main()
