@@ -1,4 +1,5 @@
-"""Power cuts (handbook 7, point 8): merge, allow, init and uninstall, cut after each change.
+"""Power cuts (handbook 7, point 8): merge, allow, init and uninstall, cut after each change, and the
+end of safe mode. A cut never leads into safe mode: run again, the command would stop there.
 
 Every scene is made once. For each change that a command makes there is a copy of the scene, in
 which the power goes right after that change; the command is run again, and what is then there is
@@ -21,7 +22,7 @@ from allow_scene import Allowing
 from install_scene import Installing
 from merge_helpers import BROKEN, answers, good
 from stand_ins import FakeOrca, cut_everywhere, said, script, snapshot
-from vetolib import door
+from vetolib import door, safe_mode
 
 
 def same(expected, seen):
@@ -179,6 +180,42 @@ def installed(project, before, veto):
     return {**seen, **removed(project, before)}
 
 
+# --- the end of safe mode, which veto init --yes does
+
+
+def leave_scene(folder):
+    """In safe mode after a move that was approved and not written down, with a draft that waits."""
+    maker = Allowing()
+    maker.folder = folder
+    project = maker.scene()
+    old, new = project.rev(), project.work("login", {"c.txt": "c\n"})
+    project.state().approve(old, new, branches=["login"], tested=True)
+    project.git("merge", "--quiet", "--ff-only", "login")
+    project.state().hand_in("search", project.work("search", {"d.txt": "d\n"}))
+    safe_mode.enter(project.repo(), "merge", RuntimeError("met by the test"))
+    return project
+
+
+def leave_observe(project, done, veto):
+    record = project.state().entries()
+    return {
+        "record": [e["kind"] for e in record],
+        "answers": [(e["answer"], e["owner"]) for e in record if e["kind"] == "safe-mode"],
+        "in safe mode": safe_mode.current(project.repo()) is not None,
+        "locked": door.probe(project.repo()),
+        "waiting": [e["branch"] for e in project.state().waiting()],
+        "the checkout": checkout(project),
+        "temporary checkouts": leftovers(project),
+    }
+
+
+def cut_leave(folder, pool, env):
+    right = {"record": ["init", "in", "safe-mode"], "answers": [("7:e2", "go")], "in safe mode": False,
+             "locked": True, "waiting": ["search"], "temporary checkouts": []}
+    return cut_everywhere(pool, leave_scene(folder), ["init", "--yes", "--item", "7"], leave_observe, env, right,
+                          same)
+
+
 # --- the scenarios: name -> function(folder, pool, env) giving cut_everywhere()'s result
 
 
@@ -218,6 +255,7 @@ def cut_install(command, installed_before=False, again=None):
 
 SCENARIOS = {
     "merge": cut_merge,
+    "leave safe mode": cut_leave,
     "allow staged": cut_allow(["--item", "7"], answer="7:e2", title="Owner's own change: a.txt", left=" M b.txt",
                               edited=("a.txt", "b.txt"), staged=("a.txt",)),
     "allow edited": cut_allow(["--said", "go"], edited=("a.txt", "b.txt")),
@@ -292,6 +330,9 @@ class PowerCut(unittest.TestCase):
 
     def test_uninstall(self):
         self.check("uninstall", "new file .git", "new file info", "replace _", "git config", "rmdir .git")
+
+    def test_leaving_safe_mode(self):
+        self.check("leave safe mode", "record in", "record safe-mode", "unlink agent-veto")
 
     def test_init_cut_and_undone_by_uninstall(self):
         self.check("init, then uninstall", "git config")

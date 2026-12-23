@@ -2,10 +2,14 @@
 
 Each command is a module in vetolib with run(repo, args) returning 0 or 1; init and uninstall
 are both in vetolib/install.py. args has .command, .repository and:
-    init, uninstall:  .yes (bool)
+    init:             .yes (bool), and at most one of .item (str) and .said (str)
+    uninstall:        .yes (bool)
     merge:            .branches (list of names, possibly empty)
     allow:            .branch (name or None), exactly one of .item (str) and .said (str), and .outside (bool)
     status:           nothing more
+
+merge, allow, init --yes and uninstall --yes go into safe mode (vetolib/safe_mode.py) on an error
+that veto did not foresee.
 
 This file keeps to old syntax so that an old Python can still say what is wrong.
 """
@@ -19,13 +23,22 @@ if sys.version_info < (3, 11):
 sys.dont_write_bytecode = True  # leave no __pycache__ in the installed skill
 
 # Everything is imported before a command starts: `veto merge` may be updating these very files.
-import argparse
-import importlib
-import traceback
+try:
+    import argparse
+    import os
+    import traceback
 
-from vetolib import door
-from vetolib.repo import Attention, Repo
-from vetolib.state import State
+    from vetolib import allow, door, install, merge, safe_mode, status, updates
+    from vetolib.repo import Attention, Repo
+    from vetolib.state import State
+except Exception:  # never 1, which would blame a change for this
+    import traceback
+    traceback.print_exc()
+    sys.stderr.write("veto: veto itself is broken: its own files cannot be loaded. Install the agent-veto "
+                     "skill again. No change is to blame.\n")
+    sys.exit(2)
+
+COMMANDS = {"init": install, "uninstall": install, "merge": merge, "allow": allow, "status": status}
 
 
 def parse(argv):
@@ -36,8 +49,13 @@ def parse(argv):
     parser.add_argument("-C", dest="repository", metavar="REPOSITORY", default=".",
                         help="the repository to work on (default: the current folder)")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
-    for name, text in (("init", "list what installing would change"), ("uninstall", "list what would be removed")):
-        commands.add_parser(name, help=text, **exact).add_argument("--yes", action="store_true", help="do it")
+    init = commands.add_parser("init", help="list what installing would change", **exact)
+    uninstall = commands.add_parser("uninstall", help="list what would be removed", **exact)
+    for command in (init, uninstall):
+        command.add_argument("--yes", action="store_true", help="do it")
+    word = init.add_mutually_exclusive_group()
+    word.add_argument("--item", metavar="N", help="to end safe mode: the Orca item with the owner's answer")
+    word.add_argument("--said", metavar="TEXT", help="to end safe mode: the owner's own words")
     merge = commands.add_parser("merge", help="test branches as one batch and let in the good ones", **exact)
     merge.add_argument("branches", nargs="*", metavar="branch")
     allow = commands.add_parser("allow", help="let in without tests, on the owner's word", **exact)
@@ -62,8 +80,72 @@ def _check_door(repo, command):
             raise
     finally:
         for place in written:
-            sys.stderr.write("veto: the hook at %s was missing or not as it should be, and has been written "
-                             "again. Something had removed or changed it: tell the owner.\n" % place)
+            sys.stderr.write("veto: the hook at %s was missing or not as it should be and has been written "
+                             "again: if veto was just updated, that is why; if it was not, something removed "
+                             "or changed it, and the owner has to be told.\n" % place)
+
+
+def _changes(args):
+    """True for a command that changes things: only such a one leads into safe mode."""
+    return args.command in ("merge", "allow") or args.command in ("init", "uninstall") and args.yes
+
+
+def _run(args):
+    repo = None
+    try:
+        command = COMMANDS[args.command]
+        repo = Repo(args.repository)
+        if args.command in ("merge", "allow"):
+            safe_mode.require_none(repo)  # before anything is looked at, written or queued
+        elif args.command == "status":
+            safe = safe_mode.current(repo)
+            if safe:  # first, so that it is said whatever else goes wrong
+                print(safe_mode.message(repo, safe), end="\n\n", flush=True)
+        if command is not install:
+            _check_door(repo, args.command)
+        code = command.run(repo, args)
+        if code not in (0, 1):
+            raise ValueError("%s.run returned %r, not 0 or 1" % (command.__name__, code))
+        return code
+    except Attention as attention:
+        sys.stderr.write("veto: %s\n" % attention)
+        return 2
+    except BrokenPipeError:  # `| head`: whoever read the output has enough
+        _to_nowhere_if_gone(sys.stdout)
+        sys.stderr.write("veto: the output was cut off, so veto stopped here. Run the command again.\n")
+        return 2
+    except BaseException as error:  # never 1: that would blame a change for a fault of veto's own
+        return _failed(args, repo, error)
+
+
+def _failed(args, repo, error):
+    """Say what to do about an error that no command answers for. Returns the exit code."""
+    if not safe_mode.unforeseen(error):  # Ctrl-C
+        traceback.print_exception(error)
+    elif repo is None or not _changes(args):
+        traceback.print_exception(error)
+        sys.stderr.write("veto: %s\n" % updates.advice())
+    else:
+        try:
+            safe = safe_mode.enter(repo, args.command, error)
+            if safe.log is None:
+                traceback.print_exception(error)
+            sys.stderr.write("veto: %s\n" % safe_mode.message(repo, safe))
+        except BaseException as second:
+            traceback.print_exception(error)
+            traceback.print_exception(second)
+    return 2
+
+
+def _to_nowhere_if_gone(stream):
+    """If nobody reads `stream` any more, send what is still to be written nowhere.
+
+    Otherwise Python fails once more on leaving, with an exit code of its own.
+    """
+    try:
+        stream.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
 
 
 def main(argv=None):
@@ -71,22 +153,12 @@ def main(argv=None):
     # File names that are not UTF-8 must not crash the report.
     sys.stdout.reconfigure(errors="backslashreplace")
     try:
-        installing = args.command in ("init", "uninstall")
-        command = importlib.import_module("vetolib." + ("install" if installing else args.command))
-        repo = Repo(args.repository)
-        if not installing:
-            _check_door(repo, args.command)
-        code = command.run(repo, args)
-        if code not in (0, 1):
-            raise ValueError("%s.run returned %r, not 0 or 1" % (command.__name__, code))
-        sys.stdout.flush()
-        return code
-    except Attention as attention:
-        sys.stderr.write("veto: %s\n" % attention)
-        return 2
-    except BaseException:  # never 1: that would blame a change for a fault of veto's own
-        traceback.print_exc()
-        return 2
+        code = _run(args)
+    except BaseException:  # not even the report could be written
+        code = 2
+    _to_nowhere_if_gone(sys.stdout)
+    _to_nowhere_if_gone(sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

@@ -391,11 +391,11 @@ class CommandLine(helpers.TestCase):
             (self.skill / "scripts" / "vetolib" / (name + ".py")).write_text(FAKE_MODULE)
 
     def test_exit_codes(self):
-        project = self.project()
+        # An error that nobody foresaw leaves the repository in safe mode: a new one for each.
         for what, code, said in (("ok", 0, ""), ("back", 1, ""), ("attention", 2, "the owner has to answer"),
-                                 ("crash", 2, "Traceback"), ("nothing", 2, "returned None"),
-                                 ("seven", 2, "returned 7")):
-            done = project.veto("merge", what, skill=self.skill)
+                                 ("crash", 2, "did not foresee (RuntimeError: something nobody expected)"),
+                                 ("nothing", 2, "returned None"), ("seven", 2, "returned 7")):
+            done = self.project().veto("merge", what, skill=self.skill)
             self.assertEqual(done.returncode, code, what + done.stderr)
             self.assertIn(said, done.stderr)
 

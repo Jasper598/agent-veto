@@ -2,13 +2,16 @@
 
 It moves nothing and runs no tests. It writes only what every command writes: a missing hook, and
 the record of a move that a power cut left unrecorded.
+
+In safe mode veto.py has said so before this runs; the only thing to do next is then to tell the
+owner and wait.
 """
 
 import os
 import shlex
 import sys
 
-from vetolib import config, door, install
+from vetolib import config, door, install, safe_mode
 from vetolib.merge import REASONS
 from vetolib.repo import Attention
 from vetolib.state import State
@@ -20,7 +23,8 @@ def run(repo, args):
     with state.lock(wait=False) as alone:
         if not alone:
             print("A veto command is running right now (merge or allow), so what follows may change.\n")
-        wrong = []  # what makes this command exit 2
+        safe = safe_mode.current(repo)
+        wrong = ["veto is in safe mode"] if safe else []  # what makes this command exit 2
         fault = None
         if not _ordinary(repo):  # the self-test needs a branch; what to do about it is said below
             wrong.append("the door cannot be tested")
@@ -58,7 +62,10 @@ def run(repo, args):
         # While another command runs, what it is moving would look like a leftover.
         left = repo.left_by_merge(repo.home()) if alone else None
         _show_left(repo, left)
-        _show_next(repo, alone, fault, bad_settings, outside, left, waiting, back)
+        if safe:
+            _show_next_in_safe_mode(repo, outside)
+        else:
+            _show_next(repo, alone, fault, bad_settings, outside, left, waiting, back)
     if wrong:
         sys.stdout.flush()
         raise Attention("%s. See above for what to do." % " and ".join(wrong))
@@ -278,11 +285,7 @@ def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_ba
                    "The owner does that, or tells you to:" % repo.base)
         ask += (" Their yes may come much later: after it, run veto status again and run what it prints then, "
                 "never older commands.")
-        files = _in_the_way(repo, outside)
-        if files:
-            ask += ("\n    First ask the owner to move these aside; moving back puts files there again, and "
-                    "Git writes over an ignored one without a word:" + "".join("\n      " + name for name in files))
-        steps.append(ask + "\n      " + " && \\\n      ".join(_move_back(repo, outside)))
+        steps.append(ask + _how_to_move_back(repo, outside))
     if left:
         steps.append("Before anything else goes in, above all before any veto allow, clear what the refused "
                      "git merge left. It keeps what the owner has not committed, or refuses:\n      "
@@ -301,6 +304,31 @@ def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_ba
     if not steps:
         steps.append("Nothing is waiting and nothing needs fixing. Give out the next task, if there is one; "
                      "when its writer has committed: veto merge <branch>")
+    _print_next(steps)
+
+
+def _show_next_in_safe_mode(repo, outside):
+    steps = ["Tell the owner what is said at the top about safe mode, and wait for their word. Until then "
+             "change nothing."]
+    if outside:
+        steps.append("Safe mode cannot end before %s is back where it stood; veto allow does not run in it. "
+                     "The owner moves it back, or tells you to. Their yes may come much later: after it, run "
+                     "veto status again and run what it prints then, never older commands.%s"
+                     % (repo.base, _how_to_move_back(repo, outside)))
+    _print_next(steps)
+
+
+def _how_to_move_back(repo, outside):
+    """The end of a step: what has to be moved aside first, and the commands."""
+    text = ""
+    files = _in_the_way(repo, outside)
+    if files:
+        text = ("\n    First ask the owner to move these aside; moving back puts files there again, and "
+                "Git writes over an ignored one without a word:" + "".join("\n      " + name for name in files))
+    return text + "\n      " + " && \\\n      ".join(_move_back(repo, outside))
+
+
+def _print_next(steps):
     print("\nnext:")
     for step in steps:
         print("  - " + step)

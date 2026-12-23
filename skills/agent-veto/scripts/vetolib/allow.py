@@ -3,7 +3,7 @@
 import shlex
 import sys
 
-from vetolib import config, door, leaks, owner
+from vetolib import config, door, leaks, owner, safe_mode
 from vetolib.repo import Attention
 from vetolib.state import State
 
@@ -12,6 +12,7 @@ def run(repo, args):
     state = State(repo)
     allowed = config.load(repo).secrets_ok
     with state.lock():
+        safe_mode.require_none(repo)  # another command may have entered it while this one waited
         healed = outside = None
         try:
             healed = door.settle(repo, state)

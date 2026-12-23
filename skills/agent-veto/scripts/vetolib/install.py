@@ -2,6 +2,9 @@
 
 Every change is written down in installed.json before it is made, and every step looks at what
 is there first, so that a run that was cut off is finished by running it again.
+
+In safe mode (handbook 4.8) `veto init --yes` needs the owner's word, and ends it when the door,
+the record, the queue, the settings and the main branch are all in order.
 """
 
 import json
@@ -11,7 +14,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from vetolib import config, door
+from vetolib import config, door, owner, safe_mode
 from vetolib.repo import Attention, Repo
 from vetolib.state import State, remove_temporary_files, replace_file
 
@@ -20,7 +23,7 @@ BEFORE = ".before-veto"
 
 
 def run(repo, args):
-    return (_init if args.command == "init" else _uninstall)(repo, args.yes)
+    return _init(repo, args) if args.command == "init" else _uninstall(repo, args.yes)
 
 
 # --- small helpers for the owner's files
@@ -371,24 +374,126 @@ def verify_door(repo, state):
                         % "\n".join("  " + text for text in open_places))
 
 
-def _init(repo, yes):
-    plan = _plan(repo)  # before anything is made, so that a refusal leaves nothing behind
-    if not yes:
-        _show(repo, plan)
-        print("\nNothing was changed. Run veto init --yes to do this.")
-        return 0
+def _init(repo, args):
+    words = args.said is not None or args.item is not None
+    if words and not args.yes:
+        raise Attention("--said and --item pass the owner's word on to veto init --yes, to end safe mode. "
+                        "Without --yes nothing is done.")
+    safe = safe_mode.current(repo)
+    if words:
+        if safe is None:
+            return _ended_already(repo, args)
+        try:
+            return _install(repo, args)
+        except door.Outside as moved:
+            raise Attention(
+                "veto is still in safe mode. %s\nveto allow does not run in safe mode: %s has to be moved "
+                "back first (veto status shows how). The commits can be let in after safe mode has ended."
+                % (moved, repo.base)) from None
+        except Attention as wrong:
+            raise Attention("veto is still in safe mode. %s" % wrong) from None
+    if safe is not None:
+        if args.yes:
+            raise Attention(safe_mode.message(repo, safe))
+        print("veto is in safe mode: nothing goes into the main branch until the owner says so. veto status "
+              "says why.\n")
+    if args.yes:
+        return _install(repo, args)
+    _show(repo, _plan(repo))
+    print("\nNothing was changed. Run veto init --yes to do this." if safe is None else
+          "\nNothing was changed. When the owner says so, this does it and ends safe mode: veto init --yes "
+          "--said '<the owner's exact words>' (or --item <n>).")
+    return 0
+
+
+def _install(repo, args):
+    """veto init --yes, and the end of safe mode if the owner's word came with it."""
+    words = args.said is not None or args.item is not None
+    _plan(repo)  # before anything is made, so that a refusal leaves nothing behind
     with State(repo).lock():
-        _clear_temporary_files(repo, State(repo))
         # Look again: another veto may have changed things while this one waited for the lock.
         repo = Repo(repo.root)
+        state = State(repo)
+        safe, answer, recorded = safe_mode.current(repo), None, False
+        if words:
+            if safe is None:
+                return _ended_already(repo, args)
+            answer = owner.read(args, repo.root)
+            owner.show(answer)
+            recorded = _may_end(repo, state, safe, answer)
+        elif safe is not None:
+            raise Attention(safe_mode.message(repo, safe))
+        _clear_temporary_files(repo, state)
         plan = _plan(repo)
         _show(repo, plan)
-        _apply(repo, State(repo), plan)
+        _apply(repo, state, plan)
         repo = Repo(repo.root)  # it has a base branch now
-        _record_position(repo, State(repo))
-        verify_door(repo, State(repo))
+        state = State(repo)
+        _record_position(repo, state)
+        if words and not recorded:
+            owner.require_unused(state, answer)  # again: what was just written down may have used it
+        verify_door(repo, state)
+        if words:
+            if not recorded:  # written first: after a cut, the same answer finds it and only deletes
+                state.append("safe-mode", owner=answer.words, answer=answer.id, **safe_mode.entry(repo, safe))
+            safe_mode.leave(repo)
     print("\ndoor: locked")
+    if words:
+        waiting = _not_let_in(repo, state)
+        print("veto has left safe mode. %s" % (
+            "Nothing is waiting to go in." if not waiting else
+            "Waiting to go in (%d): %s. Run veto merge." % (len(waiting), ", ".join(e["branch"] for e in waiting))))
     return 0
+
+
+def _may_end(repo, state, safe, answer):
+    """Check, before anything is done, what safe mode may not be ended without: the record, an answer
+    that was not used and the queue. _plan() has read the settings.
+
+    Returns:
+        True if this end of safe mode is on record already: the power went before the file was deleted.
+    """
+    _require_record(state)
+    since = safe_mode.entry(repo, safe)["since"]
+    recorded = any(e["kind"] == "safe-mode" and (e.get("since"), e.get("answer"), e.get("owner"))
+                   == (since, answer.id, answer.words) for e in state.entries())
+    if not recorded:
+        owner.require_unused(state, answer)
+    try:
+        for draft in state.waiting():
+            if not all(isinstance(draft[name], str) for name in ("branch", "commit", "at")):
+                raise ValueError("a draft without a name or a commit")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Attention("the queue in %s cannot be read: %s" % (state.dir / "queue", error)) from None
+    return recorded
+
+
+def _require_record(state):
+    """Raise Attention if the record cannot be made sense of. A first installation has none yet."""
+    path = state.dir / "log.jsonl"
+    try:
+        written = path.read_bytes()
+        entries = state.entries()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise Attention("the record in %s cannot be read: %s" % (path, error)) from None
+    # Half a line, left by a power cut, is skipped. A record that says nothing of the main branch is not one.
+    sound = all(isinstance(e, dict) and isinstance(e.get("kind"), str) for e in entries)
+    if written and not (sound and any(e["kind"] in ("init", "in") and isinstance(e.get("main"), str)
+                                      for e in entries)):
+        raise Attention("the record in %s cannot be read: it does not say where the main branch stood." % path)
+
+
+def _ended_already(repo, args):
+    """--said or --item while veto is not in safe mode."""
+    last = next((e for e in reversed(State(repo).entries()) if e.get("kind") == "safe-mode"), None)
+    if last is not None:
+        answer = owner.read(args, repo.root)
+        if (last.get("answer"), last.get("owner")) == (answer.id, answer.words):
+            print("Safe mode was ended by this very answer already. Nothing was done.")
+            return 0
+    raise Attention("veto is not in safe mode, so --said and --item are not needed. Nothing was done.")
 
 
 # --- uninstall
