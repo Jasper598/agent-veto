@@ -13,13 +13,21 @@ MINIMUM_GIT = (2, 29)
 LIST_PAUSES = (0.01, 0.02, 0.05, 0.1, 0.2)  # seconds before each new try of `git worktree list`
 
 
-# For work in our temporary checkouts: the project's own hooks expect installed dependencies and would
-# mostly fail there. The main branch does not move in them, so they need no door.
-NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
+# For Git's work in our temporary checkouts. The project's own hooks expect installed dependencies and
+# would mostly fail there; the main branch does not move in them, so they need no door. And all files
+# have to be there, also when the owner checks out only some folders.
+IN_TEMPORARY = ("-c", "core.hooksPath=/dev/null", "-c", "core.sparseCheckout=false")
 
 
 class Attention(Exception):
     """Somebody has to act and no change is to blame. veto.py prints it and exits 2."""
+
+
+class Unforeseen(Exception):
+    """Something that cannot happen did: Git said it succeeded and the result is not there.
+
+    Not an Attention: nobody can be told what to do about it.
+    """
 
 
 class GitError(Attention):
@@ -155,9 +163,17 @@ class Repo:
     def rev(self, name):
         """The full id of the commit `name` points to, or None if there is no such commit.
 
-        Pass "refs/heads/<branch>" for a branch, so that a tag of the same name cannot stand in.
+        `name` is read as Git reads it ("x~1", a tag). For a branch name use branch_tip().
         """
         found = self.git("rev-parse", "-q", "--verify", name + "^{commit}", ok=False)
+        return found.stdout.rstrip("\n") if found.returncode == 0 else None
+
+    def branch_tip(self, name):
+        """The commit of the local branch called exactly `name` ("login"), or None if there is none.
+
+        Nothing else stands in for a branch: not "x~1", not a tag, not "refs/heads/x".
+        """
+        found = self.git("show-ref", "--verify", "--hash", "refs/heads/" + name, ok=False)
         return found.stdout.rstrip("\n") if found.returncode == 0 else None
 
     def is_ancestor(self, a, b):
@@ -214,7 +230,7 @@ class Repo:
                 missing, or Git refuses; the message carries the files Git names.
         """
         ref = "refs/heads/%s" % self.base
-        if self.rev(ref) != old or not self.is_ancestor(old, new):
+        if self.branch_tip(self.base) != old or not self.is_ancestor(old, new):
             raise Attention("cannot move %s: it is not at %s any more, or %s does not follow it"
                             % (self.base, old, new))
         home = self.home()
@@ -224,8 +240,46 @@ class Repo:
         if not (home / ".git").exists():
             raise Attention("%s is checked out at %s, which is not there. Reconnect it, or remove "
                             "that worktree" % (self.base, home))
-        self.git("-c", "core.quotePath=false", "merge", "--quiet", "--no-stat", "--ff-only",
+        self.git("-c", "core.quotePath=false", "merge", "--quiet", "--no-stat", "--ff-only", "--no-squash",
                  "--no-overwrite-ignore", "--no-autostash", new, cwd=home)
+
+    def left_by_merge(self, home):
+        """Find the branch whose files a refused merge left in the checkout of the base branch.
+
+        When the door refuses a fast-forward, Git has written the files and the index already, so
+        they look like uncommitted work of the owner's. Changes nothing.
+
+        Args:
+            home: the worktree that has the base branch checked out, as home() gives it.
+
+        Returns:
+            (name, commit) of a local or remote-tracking branch ("login", "origin/login") whose
+            commit is not in the base branch and whose files are exactly what the index holds. None
+            if there is no such branch, if the index holds what HEAD does, while files are
+            unmerged, or if `home` is None or missing.
+        """
+        if self.base is None or home is None or not (home / ".git").exists():
+            return None
+        base = self.branch_tip(self.base)
+        if base is None or self.git("ls-files", "--unmerged", "-z", cwd=home):
+            return None
+
+        def index_holds(commit):
+            args = ("diff-index", "--cached", "--quiet", "--ignore-submodules=none", commit, "--")
+            done = self.git(*args, cwd=home, ok=False)
+            if done.returncode not in (0, 1):
+                raise GitError(args, done.returncode, done.stderr)
+            return done.returncode == 0
+
+        if index_holds("HEAD"):
+            return None
+        listed = self.git("for-each-ref", "--no-merged=" + base,
+                          "--format=%(objectname)%00%(symref)%00%(refname)", "refs/heads", "refs/remotes")
+        for line in filter(None, listed.split("\n")):
+            commit, symref, ref = line.split("\0")
+            if not symref and index_holds(commit):
+                return ref.split("/", 2)[2], commit
+        return None
 
     def combine(self, checkout, branch, commit):
         """Merge `commit` of `branch` into the detached HEAD of the temporary `checkout`.
@@ -241,14 +295,14 @@ class Repo:
                 of this computer (a broken setting, a hook, no identity), not of the change.
         """
         subject = self.git("log", "-1", "--no-show-signature", "--format=%s", commit)
-        args = (*NO_HOOKS, "-c", "rerere.enabled=false", "merge", "--quiet", "--no-ff", "--no-verify",
+        args = (*IN_TEMPORARY, "-c", "rerere.enabled=false", "merge", "--quiet", "--no-ff", "--no-verify",
                 "--no-log", "-m", "%s (%s)" % (subject, branch), commit)
         done = self.git(*args, cwd=checkout, ok=False)
         if done.returncode == 0:
             return []
-        unmerged = self.git(*NO_HOOKS, "diff", "--name-only", "--diff-filter=U", "-z", cwd=checkout)
+        unmerged = self.git(*IN_TEMPORARY, "diff", "--name-only", "--diff-filter=U", "-z", cwd=checkout)
         files = [name for name in unmerged.split("\0") if name]
         if not files:
             raise GitError(args, done.returncode, done.stderr, done.stdout)
-        self.git(*NO_HOOKS, "merge", "--abort", cwd=checkout)
+        self.git(*IN_TEMPORARY, "merge", "--abort", cwd=checkout)
         return files

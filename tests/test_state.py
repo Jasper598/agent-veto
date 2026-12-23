@@ -6,10 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from unittest import mock
 
 import helpers
 from vetolib import state as state_module
 from vetolib.repo import Attention
+from vetolib.state import remove_temporary_files
 
 WRITER = """
 import sys
@@ -102,6 +104,18 @@ class Record(helpers.TestCase):
         self.assertEqual(state.installed(), {"files": ["y"]})
 
 
+class Files(helpers.TestCase):
+    def test_only_whole_temporary_names_are_removed(self):
+        ours = self.folder / ".veto-tmp-0123456789abcdef"
+        theirs = [self.folder / name for name in (
+            ".veto-tmp-notes", ".veto-tmp-", ".veto-tmp-0123456789abcde", ".veto-tmp-0123456789abcdef0",
+            ".veto-tmp-0123456789ABCDEF", ".veto-tmp-0123456789abcdef.md", "a.veto-tmp-0123456789abcdef")]
+        for path in [ours, *theirs]:
+            path.write_text("x")
+        remove_temporary_files([self.folder, self.folder / "absent"])
+        self.assertEqual(sorted(self.folder.iterdir()), sorted(theirs))
+
+
 class Queue(helpers.TestCase):
     def setUp(self):
         super().setUp()
@@ -134,6 +148,24 @@ class Queue(helpers.TestCase):
         self.state.drop(self.state.waiting()[1])
         self.assertEqual(self.waiting(), [("b", "1")])
         self.assertEqual(len(list((self.state.dir / "queue").glob("[!.]*"))), 1)
+
+    def test_drop_removes_the_oldest_first_and_the_judged_draft_last(self):
+        commits = [str(number) for number in range(10, 22)]
+        for commit in commits:
+            self.state.hand_in("a", commit)
+        entry = self.state.waiting()[0]
+        removed, unlink = [], Path.unlink
+
+        def cut(path, *args, **options):
+            if len(removed) == len(commits) - 1:  # power goes before the last one
+                raise KeyboardInterrupt
+            removed.append(path.name.rsplit("-", 1)[1])
+            unlink(path, *args, **options)
+
+        with mock.patch.object(Path, "unlink", cut), self.assertRaises(KeyboardInterrupt):
+            self.state.drop(entry)
+        self.assertEqual(removed, commits[:-1])
+        self.assertEqual(self.waiting(), [("a", commits[-1])])
 
     def test_names_that_look_alike_stay_apart(self):
         names = ["team/fix", "team%2Ffix", "team_fix", "Team/fix", "x" * 200]
@@ -212,6 +244,48 @@ class Checkouts(helpers.TestCase):
                 (path / "made by a test").write_text("x")
                 raise KeyError
         self.assertEqual((self.notes(), self.registered(), path.exists()), ([], [], False))
+
+    def test_complete_although_the_owner_checks_out_only_some_folders(self):
+        def command(*options):
+            def turn_on(project):
+                project.git("sparse-checkout", "init", "--cone", *options)
+                project.git("sparse-checkout", "set", "keep")
+            return turn_on
+
+        def by_hand(project):  # as older Git did it: one setting for the whole repository
+            project.git("config", "core.sparseCheckout", "true")
+            project.write(".git/info/sparse-checkout", "/keep/\n/top\n")
+            project.git("read-tree", "-mu", "HEAD")
+
+        ways = {"sparse-checkout": command(), "by hand": by_hand}
+        if "--[no-]sparse-index" in self.project_.git("sparse-checkout", "init", "-h", check=False).stdout:
+            ways["sparse index"] = command("--sparse-index")
+
+        def files(folder):
+            return sorted(str(p.relative_to(folder)) for p in folder.rglob("*")
+                          if p.is_file() and ".git" not in p.relative_to(folder).parts)
+
+        def settings(project):
+            names = ("config", "config.worktree", "info/sparse-checkout")
+            return [(project.root / ".git" / n).read_bytes() for n in names if (project.root / ".git" / n).exists()]
+
+        for way, turn_on in ways.items():
+            with self.subTest(way):
+                project = self.project({"top": "t", "keep/k": "k", "drop/d": "d"})
+                project.work("more", {"drop/new": "n", "other/o": "o"})
+                turn_on(project)
+                before = (files(project.root), settings(project))
+                self.assertNotIn("drop/d", before[0])
+                repo, state = project.repo(), project.state()
+                with state.temporary_checkout(repo.branch_tip("main"), "merge") as path:
+                    self.assertEqual(files(path), ["drop/d", "keep/k", "top"])
+                    self.assertEqual(repo.combine(path, "more", repo.branch_tip("more")), [])
+                    every = ["drop/d", "drop/new", "keep/k", "other/o", "top"]
+                    self.assertEqual(files(path), every)
+                    project.git("read-tree", "-mu", "HEAD", cwd=path)  # a test may run Git in there
+                    self.assertEqual(files(path), every)
+                    self.assertEqual(project.git("status", "--porcelain", cwd=path), "")
+                self.assertEqual((files(project.root), settings(project)), before)
 
     def test_the_lock_clears_what_merge_and_allow_left(self):
         left = [self.die_inside(command) for command in ("merge", "allow", "release")]

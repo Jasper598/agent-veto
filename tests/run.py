@@ -6,6 +6,7 @@
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,17 @@ def run_file(name, env):
     return name, done.returncode, count, done.stdout
 
 
+def can_run(git, env):
+    """True if the file `git` is what "git" means in `env`, and it says its version."""
+    if shutil.which("git", path=env["PATH"]) != str(git):  # not executable: another one would be used
+        return False
+    try:
+        done = subprocess.run([git, "--version"], env=env, capture_output=True, text=True, errors="replace")
+    except OSError:
+        return False
+    return done.returncode == 0 and done.stdout.startswith("git version ")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run the tests of agent-veto.")
     parser.add_argument("--git", metavar="DIR", help="use the git in this folder")
@@ -35,6 +47,8 @@ def main():
         if not (folder / "git").is_file():
             parser.error("there is no git in %s" % folder)
         env["PATH"] = str(folder) + os.pathsep + env["PATH"]
+        if not can_run(folder / "git", env):
+            parser.error("%s cannot be run" % (folder / "git"))
     print(subprocess.run(["git", "--version"], env=env, capture_output=True, text=True).stdout.strip(),
           "/ Python", sys.version.split()[0], "/ refs:", env.get("GIT_DEFAULT_REF_FORMAT", "default"), flush=True)
     names = [Path(f).stem for f in args.files] or sorted(p.stem for p in TESTS.glob("test_*.py"))

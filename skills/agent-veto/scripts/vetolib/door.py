@@ -1,10 +1,11 @@
 """The lock on the base branch: the hook, its self-test, and where the branch stands (handbook 4.5)."""
 
 import os
+import re
 import time
 from pathlib import Path
 
-from vetolib.repo import Attention
+from vetolib.repo import Attention, Unforeseen
 from vetolib.state import State, replace_file
 
 HOOK_NAME = "reference-transaction"
@@ -34,12 +35,13 @@ def hook_places(repo):
     """Where the hook file belongs: one path per distinct hooks folder of all present worktrees.
 
     With the default hooks folder that is a single path. With a relative core.hooksPath each
-    worktree has its own. veto's own temporary checkouts are left out.
+    worktree has its own; folders that are one and the same under two names count once, under
+    the first. veto's own temporary checkouts are left out.
     """
     worktrees = repo.worktrees()
     # Read after listing: a checkout that another veto made in between is on record by now.
     ours = set(State(repo).checkout_paths())
-    places = []
+    places = {}  # by the folder that is really written to
     for worktree in worktrees:
         if not worktree.exists or worktree.path in ours:
             continue
@@ -51,9 +53,8 @@ def hook_places(repo):
         if not worktree.exists:  # removed since it was listed, perhaps while we asked
             continue
         place = Path(os.path.normpath(worktree.path / folder)) / HOOK_NAME
-        if place not in places:
-            places.append(place)
-    return places
+        places.setdefault(os.path.realpath(place.parent), place)
+    return list(places.values())
 
 
 def can_write(repo, path):
@@ -83,16 +84,16 @@ def _in_order(place):
 
 
 def is_ours(place):
-    """True if the file `place` is veto's hook: as it is now, older, or damaged.
+    """True if the file `place` is veto's hook: as it is now, older, or changed.
 
-    Somebody else's hook gives False, and so does a file that cannot be read. Later versions of
-    the hook have to keep a line starting with "# agent-veto:".
+    The one sign is a line starting with "# agent-veto:", which later versions have to keep.
+    Anything without it is somebody else's, also an empty file, and so is one that cannot be read.
     """
     try:
         content = place.read_bytes()
     except OSError:
         return False
-    return HOOK.startswith(content) or b"\n# agent-veto:" in content
+    return re.search(rb"(?m)^# agent-veto:", content) is not None
 
 
 def install_hook(place):
@@ -106,7 +107,8 @@ def install_hook(place):
 def check(repo, state, written=None):
     """Make sure every worktree has the hook, restoring it where veto may.
 
-    A hook that is missing, an older one of ours, damaged or not executable is written anew.
+    A hook that is missing, not executable, or one of ours (is_ours) that differs from the
+    current one is written anew.
 
     Args:
         written: a list that gets each path as it is written, for a caller that has to say so even
@@ -150,12 +152,16 @@ def probe(repo, worktree=None):
         Always leaves the same three small unreferenced objects for one position of the branch.
 
     Raises:
-        Attention: the branch stayed locked by another Git process, so the hook was never asked.
+        Attention: there is no base branch, or it stayed locked by another Git process, so the
+            hook was never asked.
     """
     if repo.base is None:
         return False
     cwd = worktree or repo.root
     ref = "refs/heads/%s" % repo.base
+    tip = repo.branch_tip(repo.base)
+    if tip is None:
+        raise Attention("the self-test could not run: there is no branch %s" % repo.base)
     who = {}
     for role in ("AUTHOR", "COMMITTER"):
         who["GIT_%s_NAME" % role] = "agent-veto"
@@ -163,7 +169,7 @@ def probe(repo, worktree=None):
         who["GIT_%s_DATE" % role] = "2000-01-01T00:00:00Z"
     blob = repo.git("hash-object", "-w", "--stdin", input="probe\n", cwd=cwd)
     tree = repo.git("mktree", input="100644 blob %s\tagent-veto-probe\n" % blob, cwd=cwd)
-    commit = repo.git("commit-tree", "--no-gpg-sign", tree, "-p", ref, "-m", "probe", env=who, cwd=cwd)
+    commit = repo.git("commit-tree", "--no-gpg-sign", tree, "-p", tip, "-m", "probe", env=who, cwd=cwd)
     for pause in LOCK_PAUSES:  # a merge that is moving the branch holds it for a moment
         time.sleep(pause)
         done = repo.git("update-ref", "--stdin", cwd=cwd, ok=False,
@@ -220,7 +226,7 @@ def settle(repo, state):
         raise Attention("there is no record of where %s stood. Run: veto init" % base)
     ref = "refs/heads/%s" % base
     target = repo.git("symbolic-ref", "-q", ref, ok=False)
-    now = repo.rev(ref)
+    now = repo.branch_tip(base)
     if target.returncode == 0:
         raise Outside(
             "%s became a symbolic ref to %s outside the door: it stood at %s and now reads %s. It has "
@@ -277,9 +283,13 @@ def land(repo, state, old, new, branches, tested, owner=None, answer=None, outsi
 
     Raises:
         Attention: from `move`, when Git refuses; nothing is recorded then.
+        Unforeseen: `move` returned but the branch is not at `new`; nothing is recorded then.
     """
     info = {"branches": list(branches), "tested": tested, "owner": owner, "answer": answer,
             "outside": outside}
     state.approve(old, new, **info)
     (move or repo.fast_forward)(old, new)
+    now = repo.branch_tip(repo.base)
+    if now != new:
+        raise Unforeseen("Git reported success, but %s is at %s and not at %s" % (repo.base, now, new))
     return state.append("in", main=new, healed=False, **info)
