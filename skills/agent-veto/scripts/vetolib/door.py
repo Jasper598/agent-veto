@@ -35,12 +35,20 @@ def hook_places(repo):
     With the default hooks folder that is a single path. With a relative core.hooksPath each
     worktree has its own. veto's own temporary checkouts are left out.
     """
+    worktrees = repo.worktrees()
+    # Read after listing: a checkout that another veto made in between is on record by now.
     ours = set(State(repo).checkout_paths())
     places = []
-    for worktree in repo.worktrees():
+    for worktree in worktrees:
         if not worktree.exists or worktree.path in ours:
             continue
-        folder = repo.git("rev-parse", "--git-path", "hooks", cwd=worktree.path)
+        try:
+            folder = repo.git("rev-parse", "--git-path", "hooks", cwd=worktree.path)
+        except (OSError, Attention):
+            if worktree.exists:
+                raise
+        if not worktree.exists:  # removed since it was listed, perhaps while we asked
+            continue
         place = Path(os.path.normpath(worktree.path / folder)) / HOOK_NAME
         if place not in places:
             places.append(place)

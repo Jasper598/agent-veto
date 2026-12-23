@@ -5,10 +5,12 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import NamedTuple
 
 MINIMUM_GIT = (2, 29)
+LIST_PAUSES = (0.01, 0.02, 0.05, 0.1, 0.2)  # seconds before each new try of `git worktree list`
 
 
 # For work in our temporary checkouts: the project's own hooks expect installed dependencies and would
@@ -166,8 +168,18 @@ class Repo:
         return done.returncode == 0
 
     def _list_worktrees(self):
+        listing = ("worktree", "list", "--porcelain")
+        # It fails for a moment while another veto is removing its temporary checkout.
+        for pause in LIST_PAUSES:
+            done = self.git(*listing, ok=False)
+            if done.returncode == 0:
+                out = done.stdout.rstrip("\n")
+                break
+            time.sleep(pause)
+        else:
+            out = self.git(*listing)  # the last try: a failure that stays is reported
         found = []
-        for block in self.git("worktree", "list", "--porcelain").split("\n\n"):
+        for block in out.split("\n\n"):
             fields = dict(line.partition(" ")[::2] for line in block.split("\n"))
             if "worktree" in fields:
                 branch = fields.get("branch")

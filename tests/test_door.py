@@ -1,6 +1,7 @@
 """vetolib/door.py: keeping the hook in place, the self-test, where main stands, letting in."""
 
 import os
+import shutil
 import unittest
 
 import helpers
@@ -88,6 +89,73 @@ class Door(helpers.TestCase):
         self.assertEqual(self.check(), places)
         self.assertTrue(door.probe(repo, linked))
         self.assertFalse(away.exists())
+
+    def two_folders(self):
+        """A linked worktree, each with a hooks folder of its own. Returns (repo, state, linked)."""
+        linked = self.project_.worktree("login")
+        self.project_.git("config", "core.hooksPath", ".husky/_")
+        return self.project_.repo(), self.project_.state(), linked
+
+    def test_a_checkout_made_while_the_worktrees_are_listed_is_not_taken_for_a_worktree(self):
+        repo, state, linked = self.two_folders()
+        listed = repo.worktrees
+        other = state.temporary_checkout(self.project_.rev(), "merge")  # of another veto
+
+        def made_first():
+            other.__enter__()
+            self.addCleanup(other.__exit__, None, None, None)
+            return listed()
+
+        repo.worktrees = made_first
+        self.assertEqual(door.hook_places(repo),
+                         [root / ".husky/_/reference-transaction" for root in (self.project_.root, linked)])
+
+    def test_a_checkout_removed_after_the_worktrees_were_listed_is_skipped(self):
+        repo, state, linked = self.two_folders()
+        listed = repo.worktrees
+        other = state.temporary_checkout(self.project_.rev(), "merge")
+        path = other.__enter__()
+
+        def removed_after():
+            found = listed()
+            other.__exit__(None, None, None)
+            self.assertIn(path, [w.path for w in found])
+            return found
+
+        repo.worktrees = removed_after
+        self.assertEqual(door.hook_places(repo),
+                         [root / ".husky/_/reference-transaction" for root in (self.project_.root, linked)])
+
+    def asked_while(self, repo, path, harm):
+        """Make `harm` happen just as Git is about to be asked about the worktree at `path`."""
+        real = repo.git
+
+        def git(*args, **options):
+            if options.get("cwd") == path:
+                harm()
+            return real(*args, **options)
+
+        repo.git = git
+
+    def test_a_worktree_that_vanishes_as_it_is_asked_about_is_skipped(self):
+        # The whole folder, or only its link to the repository: that is where a removal can be.
+        for harm in (shutil.rmtree, lambda path: (path / ".git").unlink()):
+            with self.subTest(harm=harm):
+                self.setUp()
+                repo, _, linked = self.two_folders()
+                self.asked_while(repo, linked, lambda: harm(linked))
+                self.assertEqual(door.hook_places(repo),
+                                 [self.project_.root / ".husky/_/reference-transaction"])
+
+    def test_a_failure_in_a_worktree_that_is_still_there_is_not_hidden(self):
+        repo, _, linked = self.two_folders()
+
+        def fail():
+            raise Attention("something else")
+
+        self.asked_while(repo, linked, fail)
+        with self.assertRaisesRegex(Attention, "something else"):
+            door.hook_places(repo)
 
     def test_what_may_be_written(self):
         linked = self.project_.worktree("login")

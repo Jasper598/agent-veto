@@ -43,6 +43,33 @@ class Finding(helpers.TestCase):
             self.assertEqual((repo.root, repo.base), (project.root, "main"))
             self.assertEqual(repo.git("status", "--porcelain"), "")
 
+    def flaky_git(self, failures):
+        """A `git` first on PATH whose `worktree list` fails `failures` times. Returns (PATH, tries)."""
+        folder, tries = self.folder / "flaky", self.folder / "tries"
+        folder.mkdir()
+        (folder / "git").write_text(
+            '#!/bin/sh\nif [ "$1 $2" = "worktree list" ]; then\n'
+            '  echo try >> "%s"\n'
+            '  if [ $(wc -l < "%s") -le %d ]; then echo "fatal: failed to read commondir" >&2; exit 128; fi\n'
+            'fi\nexec "%s" "$@"\n' % (tries, tries, failures, shutil.which("git")))
+        (folder / "git").chmod(0o755)
+        return "%s%s%s" % (folder, os.pathsep, os.environ["PATH"]), tries
+
+    def test_a_worktree_list_that_fails_for_a_moment_is_asked_again(self):
+        project = self.project()
+        path, tries = self.flaky_git(1)
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            self.assertEqual(Repo(project.root).worktrees()[0].path, project.root)
+        self.assertEqual(len(tries.read_text().split()), 3)  # failed, again, and worktrees()
+
+    def test_a_worktree_list_that_keeps_failing_is_reported(self):
+        project = self.project()
+        path, tries = self.flaky_git(1000)
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            with self.assertRaisesRegex(GitError, "failed to read commondir"):
+                Repo(project.root)
+        self.assertEqual(len(tries.read_text().split()), 6)
+
     def test_replace_objects_are_ignored(self):
         project = self.project()
         first = project.rev()
