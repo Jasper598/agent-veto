@@ -13,7 +13,7 @@ from pathlib import Path
 
 from vetolib import config, door
 from vetolib.repo import Attention, Repo
-from vetolib.state import State
+from vetolib.state import State, remove_temporary_files, replace_file
 
 EXCLUDED = (".shared_agent/", ".worktrees/")
 BEFORE = ".before-veto"
@@ -34,17 +34,9 @@ def _read(path):
 
 
 def _write(path, data):
-    """Replace `path` as a whole, keeping its mode: after a power cut it is the old or the new one."""
+    """Replace the owner's file `path` as a whole, through a symbolic link, keeping its mode."""
     path = Path(os.path.realpath(path))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".veto-tmp")
-    with open(temporary, "wb") as file:
-        if path.exists():
-            os.fchmod(file.fileno(), path.stat().st_mode & 0o7777)
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(temporary, path)
+    replace_file(path, data, path.stat().st_mode & 0o7777 if path.exists() else None)
 
 
 def _local_base(repo):
@@ -289,6 +281,14 @@ def _record(repo, state, plan):
     state.save_installed(data)
 
 
+def _clear_temporary_files(repo, state):
+    """Remove what a cut left beside the files that veto writes. Call while holding the lock."""
+    places = door.hook_places(repo) + [Path(place) for place in (state.installed() or {}).get("hooks", {})]
+    folders = {place.parent for place in places if door.can_write(repo, place)}
+    written = (repo.root / config.PATH, _exclude_file(repo), repo.common / "config")
+    remove_temporary_files(folders | {Path(os.path.realpath(path)).parent for path in written})
+
+
 def _apply(repo, state, plan):
     _record(repo, state, plan)
     if plan.write_settings:
@@ -352,6 +352,7 @@ def _init(repo, yes):
         print("\nNothing was changed. Run veto init --yes to do this.")
         return 0
     with State(repo).lock():
+        _clear_temporary_files(repo, State(repo))
         _apply(repo, State(repo), plan)
         repo = Repo(repo.root)  # it has a base branch now
         _record_position(repo, State(repo))
@@ -467,6 +468,7 @@ def _uninstall(repo, yes):
             print("  %s at %s" % (entry["branch"], entry["commit"][:12]))
     if yes:
         with state.lock():
+            _clear_temporary_files(repo, state)  # first: a folder that holds one is not empty
             steps, by_hand = _removals(repo, state)
             for text, step in steps:
                 step()

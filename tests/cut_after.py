@@ -3,7 +3,8 @@
     CUT_AFTER=n CUT_STEPS=<file> python3 cut_after.py <arguments of veto>
 
 Every change is noted in CUT_STEPS as soon as it is made; CUT_AFTER=0 never cuts. A change is: a
-file or folder made, renamed, replaced or removed (writing a state file, dropping from the queue),
+file or folder made, renamed, replaced or removed (writing a state file, dropping from the queue;
+the temporary file that is made before it takes its name counts on its own),
 a line added to the record, a Git command that writes (making and removing a temporary checkout
 among them), and the start and the end of a test command. Exit code 9 means the power was cut,
 which stops the test commands too; anything else is veto's own.
@@ -75,6 +76,15 @@ def of_path(name, which):
     return lambda *args, **options: "%s %s" % (name, os.path.basename(os.path.dirname(os.fspath(args[which]))))
 
 
+def new_file(path, flags, *args, **options):
+    """Words for a file that has just been made, except where Python tries out the temporary folder."""
+    path = os.fspath(path)
+    if flags & os.O_CREAT and flags & os.O_EXCL and os.path.dirname(path) != os.environ["TMPDIR"]:
+        return "new file " + os.path.basename(os.path.dirname(path))
+    return None
+
+
+count(os, "open", new_file)
 for name, which in (("mkdir", 0), ("unlink", 0), ("rmdir", 0), ("replace", 1), ("rename", 1)):
     count(os, name, of_path(name, which))
 count(State, "append", lambda state, kind, **fields: "record " + kind)

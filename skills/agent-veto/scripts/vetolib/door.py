@@ -1,12 +1,11 @@
 """The lock on the base branch: the hook, its self-test, and where the branch stands (handbook 4.5)."""
 
 import os
-import tempfile
 import time
 from pathlib import Path
 
 from vetolib.repo import Attention
-from vetolib.state import State
+from vetolib.state import State, replace_file
 
 HOOK_NAME = "reference-transaction"
 HOOK_SOURCE = Path(__file__).resolve().parents[2] / "hooks" / HOOK_NAME
@@ -101,14 +100,7 @@ def install_hook(place):
 
     It asks nothing: see can_write() and is_ours() first.
     """
-    place.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(prefix=".veto-", dir=place.parent)
-    with os.fdopen(handle, "wb") as file:
-        file.write(HOOK)
-        os.fchmod(file.fileno(), 0o755)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(temporary, place)
+    replace_file(place, HOOK, 0o755)
 
 
 def check(repo, state, written=None):

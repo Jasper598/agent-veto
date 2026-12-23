@@ -178,9 +178,11 @@ def _check_room(repo, old, new):
             "queue stays. Git says:\n%s\nThe files may be left over from a git merge or git pull that the "
             "door refused. Clear those away first, before anything is let in: there, run git merge --abort, "
             "or, when Git says there is no merge to abort, git read-tree -m -u <to> <from> with the two "
-            "commits that the door printed. If it names files of the owner's own, the owner has to let them "
-            "in (veto allow) or move them away. Then run veto merge again."
-            % (repo.base, home, done.stderr.strip()))
+            "commits that the door printed. If those are gone: <from> is where %s stands, %s, and for <to> "
+            "try the commits of the branch that was merged, newest first, until git status shows none of its "
+            "files; a wrong one is refused or puts back only a part, and nothing is lost. If it names files "
+            "of the owner's own, the owner has to let them in (veto allow) or move them away. Then run veto "
+            "merge again." % (repo.base, home, done.stderr.strip(), repo.base, old))
 
 
 def _test_and_let_in(repo, state, settings, batch, heads, told):

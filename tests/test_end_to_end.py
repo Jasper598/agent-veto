@@ -119,6 +119,7 @@ class Story(helpers.TestCase):
         out = self.veto(project, "merge", "banner", code=2)
         self.assertIn("git merge --abort", out)
         self.assertIn("git read-tree -m -u <to> <from>", out)
+        self.assertIn("<from> is where main stands, %s" % start, out)
 
         abort = project.git("merge", "--abort", check=False)  # a fast-forward leaves no merge to abort
         self.assertNotEqual(abort.returncode, 0)

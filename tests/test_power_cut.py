@@ -144,19 +144,23 @@ def linked_of(project):
 
 
 def owners_files(project):
-    """Installing.owned(), with names that are the same in every copy of the scene."""
+    """Installing.owned() and the names in .git, the same in every copy of the scene."""
     found = Installing().owned(project, linked_of(project))
-    return {os.path.relpath(path, project.root.parent): what for path, what in found.items()}
+    named = {os.path.relpath(path, project.root.parent): what for path, what in found.items()}
+    return {**named, "in .git": sorted(set(os.listdir(project.root / ".git")) - {"agent-veto"})}
 
 
 def removed(project, before):
+    shared = project.root / ".shared_agent"
     return {"the owner's files are as before": owners_files(project) == before,
+            "beside the settings": sorted(set(os.listdir(shared) if shared.exists() else []) - {"config.toml"}),
             "records left": (project.root / ".git" / "agent-veto").exists(),
             "temporary checkouts": leftovers(project)}
 
 
-GONE = {"the owner's files are as before": True, "records left": False, "temporary checkouts": []}
-LOCKED = {"locked": [True, True], "record": ["init"], **GONE, "records left": False}
+GONE = {"the owner's files are as before": True, "beside the settings": [], "records left": False,
+        "temporary checkouts": []}
+LOCKED = {"locked": [True, True], "record": ["init"], "temporary files": [], **GONE}
 
 
 def installed(project, before, veto):
@@ -166,6 +170,9 @@ def installed(project, before, veto):
         "excluded": sorted((project.root / ".git" / "info" / "exclude").read_text().splitlines()),
         "settings": (project.root / ".shared_agent" / "config.toml").read_text(),
         "record": [e["kind"] for e in project.state().entries()],
+        # Looked for before uninstalling, which would clear them away too.
+        "temporary files": [path.name for path in project.root.parent.rglob(".veto-tmp-*")
+                            if "agent-veto" not in path.parts],
     }
     done = veto(project, ["uninstall", "--yes"])
     assert done.returncode == 0, done.stdout + done.stderr
@@ -262,7 +269,7 @@ class PowerCut(unittest.TestCase):
             self.assertIn(change, steps)
 
     def test_merge(self):
-        self.check("merge", "replace queue", "unlink queue", "record back", "record in", "replace approvals",
+        self.check("merge", "new file queue", "new file approvals", "new file checkouts", "replace queue", "unlink queue", "record back", "record in", "replace approvals",
                    "git merge", "git worktree add", "git worktree remove", "test command started",
                    "test command ended")
 
@@ -280,10 +287,11 @@ class PowerCut(unittest.TestCase):
         self.check("allow outside", "replace approvals", "record in")
 
     def test_init(self):
-        self.check("init", "replace agent-veto", "rename _", "git config", "record init")
+        self.check("init", "new file agent-veto", "new file .shared_agent", "new file info", "new file _",
+                   "replace agent-veto", "rename _", "git config", "record init")
 
     def test_uninstall(self):
-        self.check("uninstall", "replace _", "git config", "rmdir .git")
+        self.check("uninstall", "new file .git", "new file info", "replace _", "git config", "rmdir .git")
 
     def test_init_cut_and_undone_by_uninstall(self):
         self.check("init, then uninstall", "git config")
