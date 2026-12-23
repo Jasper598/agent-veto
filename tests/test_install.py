@@ -1,0 +1,173 @@
+"""vetolib/install.py through veto.py: what init finds, shows and writes (handbook 4.6)."""
+
+import unittest
+
+from install_scene import Installing
+from stand_ins import only_these_clis, script, snapshot
+from vetolib import config, door, install
+
+
+class Init(Installing):
+    def test_the_preview_shows_everything_and_writes_nothing(self):
+        project = self.scene()
+        before = snapshot(project.root)
+        out = self.init(project, args=())
+        self.assertEqual(snapshot(project.root), before)
+        for part in ("main branch: main", "test commands: none", "every entry is recorded as untested",
+                     'base = "main"', "[[writers]]", "[[advisers]]", "add the line .shared_agent/",
+                     "add the line .worktrees/", "install the hook", "agent-veto.base = main",
+                     "Nothing was changed"):
+            self.assertIn(part, out)
+
+    def test_yes_locks_the_door_and_writes_the_settings(self):
+        project = self.scene()
+        out = self.init(project)
+        self.assertIn("door: locked", out)
+        settings = config.load(project.repo())
+        self.assertEqual((settings.base, settings.test, settings.setup, settings.test_minutes),
+                         ("main", [], [], 30))
+        self.assertEqual([(a.agent, a.model) for a in settings.writers + settings.advisers],
+                         [("claude", "claude-sonnet-5-6"), ("codex", "gpt-6.3-astra"),
+                          ("claude", "claude-opus-5-6")])
+        self.assertEqual(settings.language, "English")
+        self.assertIn("the lead changes it to the language the owner speaks",
+                      (project.root / config.PATH).read_text())
+        self.assertEqual(self.lines(project)[-2:], [".shared_agent/", ".worktrees/"])
+        self.assertEqual(project.git("status", "--porcelain"), "")
+        self.assertEqual([(e["kind"], e["main"]) for e in project.state().entries()], [("init", project.rev())])
+        project.write("readme.txt", "mine\n")
+        refused = project.git("commit", "-a", "-m", "mine", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("veto allow for the owner's own change", refused.stderr)
+
+    def test_a_workspace_opened_after_installing_is_locked_too(self):
+        project = self.scene()
+        self.init(project)
+        self.assertTrue(door.probe(project.repo(), project.worktree("later")))
+
+    def test_a_second_run_adds_nothing_twice_and_keeps_the_record(self):
+        project = self.scene()
+        self.init(project)
+        state = project.root / ".git/agent-veto"
+        before = (self.owned(project), (state / "installed.json").read_bytes(), (state / "log.jsonl").read_bytes())
+        self.init(project)
+        self.assertEqual((self.owned(project), (state / "installed.json").read_bytes(),
+                          (state / "log.jsonl").read_bytes()), before)
+
+    def test_settings_that_are_there_are_kept(self):
+        project = self.scene()
+        project.git("branch", "trunk")
+        project.configure(base="trunk", test=["true"])
+        mine = (project.root / config.PATH).read_bytes()
+        out = self.init(project)
+        self.assertIn("kept as they are", out)
+        self.assertEqual((project.root / config.PATH).read_bytes(), mine)
+        self.assertEqual(project.git("config", "agent-veto.base"), "trunk")
+
+    def test_an_older_hook_of_ours_is_brought_up_to_date(self):
+        project = self.scene()
+        hook = project.root / ".git/hooks/reference-transaction"
+        script(hook, "# agent-veto: an older rule\nexit 0\n")
+        self.assertIn("update veto's hook", self.init(project))
+        self.assertEqual(hook.read_bytes(), door.HOOK)
+        self.assertFalse(hook.with_name("reference-transaction.before-veto").exists())
+
+    def test_a_change_from_outside_is_not_accepted_by_installing_again(self):
+        project = self.scene()
+        self.init(project)
+        project.unguarded("commit", "--quiet", "--allow-empty", "-m", "slipped in")
+        record = (project.root / ".git/agent-veto/log.jsonl").read_bytes()
+        out = self.init(project, code=2)
+        self.assertIn("slipped in", out)
+        self.assertIn("veto allow", out)
+        self.assertEqual((project.root / ".git/agent-veto/log.jsonl").read_bytes(), record)
+
+
+class MainBranch(Installing):
+    def chosen(self, project):
+        self.init(project)
+        return project.git("config", "agent-veto.base")
+
+    def test_origin_head_comes_first(self):
+        project = self.scene()
+        project.git("branch", "develop")
+        project.git("update-ref", "refs/remotes/origin/develop", "develop")
+        project.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        self.assertEqual(self.chosen(project), "develop")
+
+    def test_master_is_found_while_another_branch_is_checked_out(self):
+        project = self.scene()
+        project.git("branch", "-m", "main", "master")
+        project.git("checkout", "--quiet", "-b", "feature")
+        self.assertEqual(self.chosen(project), "master")
+
+    def test_without_those_the_branch_checked_out_now(self):
+        project = self.scene()
+        project.git("branch", "-m", "main", "trunk")
+        self.assertEqual(self.chosen(project), "trunk")
+
+    def test_without_a_commit_it_asks_for_one(self):
+        project = self.scene()
+        project.git("checkout", "--quiet", "--orphan", "empty")
+        project.git("branch", "-D", "main")
+        self.assertIn("Make a first commit", self.init(project, code=2))
+        self.assertFalse((project.root / ".git/agent-veto").exists())
+
+
+class Found(Installing):
+    def test_test_commands_of_the_common_kinds(self):
+        real = '{"scripts": {"test": "node t.js"}}'
+        npm = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+        cases = [
+            ({"package.json": real}, (["npm install"], ["npm test"])),
+            ({"package.json": real, "package-lock.json": "{}"}, (["npm ci"], ["npm test"])),
+            ({"package.json": real, "pnpm-lock.yaml": ""},
+             (["pnpm install --frozen-lockfile"], ["pnpm test"])),
+            ({"package.json": real, "yarn.lock": ""}, (["yarn install --frozen-lockfile"], ["yarn test"])),
+            ({"package.json": real, "bun.lock": ""}, (["bun install --frozen-lockfile"], ["bun run test"])),
+            ({"package.json": npm, "package-lock.json": "{}"}, ([], [])),
+            ({"package.json": "not json"}, ([], [])),
+            ({"package.json": '{"scripts": null}'}, ([], [])),
+            ({"pytest.ini": ""}, ([], ["python3 -m pytest -q"])),
+            ({"pyproject.toml": '[project]\ndependencies = ["pytest>=8"]\n'}, ([], ["python3 -m pytest -q"])),
+            ({"pyproject.toml": "[project]\n"}, ([], [])),
+            ({"Cargo.toml": ""}, ([], ["cargo test"])),
+            ({"go.mod": ""}, ([], ["go test ./..."])),
+            ({"Makefile": "build:\n\ttrue\ntest: build\n\ttrue\n"}, ([], ["make test"])),
+            ({"Makefile": "test := 1\ntests:\n\ttrue\n"}, ([], [])),
+        ]
+        for number, (files, expected) in enumerate(cases):
+            with self.subTest(files=files):
+                root = self.folder / str(number)
+                root.mkdir()
+                for name, text in files.items():
+                    (root / name).write_text(text)
+                self.assertEqual(install._detect_tests(root), expected)
+
+    def test_a_project_that_needs_installing_first_gets_that_as_setup(self):
+        project = self.scene({"package.json": '{"scripts": {"test": "node t.js"}}', "pnpm-lock.yaml": "x: 1\n"})
+        self.init(project)
+        settings = config.load(project.repo())
+        self.assertEqual((settings.setup, settings.test), (["pnpm install --frozen-lockfile"], ["pnpm test"]))
+
+    def test_with_one_cli_it_writes_and_advises(self):
+        for cli, models in (("claude", ["claude-sonnet-5-6", "claude-opus-5-6"]),
+                            ("codex", ["gpt-6.3-astra", "gpt-6.3-astra"])):
+            with self.subTest(cli=cli):
+                only_these_clis(self, cli)
+                project = self.scene()
+                self.init(project)
+                settings = config.load(project.repo())
+                self.assertEqual([(a.agent, a.model) for a in settings.writers + settings.advisers],
+                                 [(cli, model) for model in models])
+
+    def test_without_a_cli_nothing_is_done(self):
+        only_these_clis(self)
+        project = self.scene()
+        before = snapshot(project.root)
+        self.assertIn("neither the claude nor the codex", self.init(project, code=2))
+        self.assertEqual(snapshot(project.root), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
