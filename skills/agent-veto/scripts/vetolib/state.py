@@ -187,8 +187,8 @@ class State:
         token = secrets.token_hex(8)
         path = Path(tempfile.gettempdir()).resolve() / ("veto-" + token)
         note = self._checkouts / ("%s-%s" % (command, token))
-        _write_json(note, {"path": str(path)})
-        try:
+        try:  # from before the note is there: Ctrl-C may come right after it is written
+            _write_json(note, {"path": str(path)})
             self.repo.git(*NO_HOOKS, "worktree", "add", "--quiet", "--detach", str(path), commit)
             yield path
         finally:

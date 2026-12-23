@@ -15,6 +15,7 @@ from vetolib.repo import Attention
 from vetolib.state import State, timestamp
 
 TAIL_LINES = 30
+POLL = 0.02  # seconds between two looks at a running test command
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 # why -> (what the result line says, what the author has to do)
 REASONS = {
@@ -56,7 +57,8 @@ def run(repo, args):
                 if not waiting:
                     break
                 seen.update(dict.fromkeys((entry["branch"], entry["commit"]) for entry in waiting))
-                _round(repo, state, settings, waiting)
+                with _stoppable() as told:
+                    _round(repo, state, settings, waiting, told)
     except (Attention, KeyboardInterrupt) as stopped:
         _report(repo, state, mine, seen)  # what was settled before the stop still has to be told
         if isinstance(stopped, KeyboardInterrupt):
@@ -110,7 +112,7 @@ def _refuse(state, entry, why, detail=(), log=None):
 # --- one round: check, combine, test, let in
 
 
-def _round(repo, state, settings, waiting):
+def _round(repo, state, settings, waiting, told):
     """Settle at least one of the waiting drafts. Call while holding state.lock()."""
     base = repo.rev("refs/heads/" + repo.base)
     answered = {(e["branch"], e["commit"]): e["at"] for e in state.entries() if e["kind"] == "back"}
@@ -134,7 +136,7 @@ def _round(repo, state, settings, waiting):
         return
     _check_room(repo, base, heads[-1])
     if settings.test:
-        _test_and_let_in(repo, state, settings, batch, heads)
+        _test_and_let_in(repo, state, settings, batch, heads, told)
     else:
         print("No test command is configured; letting in without a test run: %s" % _names(batch), flush=True)
         _let_in(repo, state, heads, batch, tested=False)
@@ -178,11 +180,13 @@ def _check_room(repo, old, new):
             % (repo.base, home, done.stderr.strip()))
 
 
-def _test_and_let_in(repo, state, settings, batch, heads):
+def _test_and_let_in(repo, state, settings, batch, heads, told):
     """Test the whole batch. If it fails, halve until one draft is found that breaks what passed."""
     def test(number):
         print("Testing %s ..." % (_names(batch[:number]) or "%s itself" % repo.base), flush=True)
-        return _test(repo, state, settings, heads[number])
+        result = _test(repo, state, settings, heads[number], told)
+        _stop_if(told)  # nothing is let in or sent back after that
+        return result
 
     failed = test(len(batch))
     if failed.passed:
@@ -227,18 +231,27 @@ def _names(entries):
 
 @contextlib.contextmanager
 def _stoppable():
-    """Ctrl-C and SIGTERM unwind the stack, once, so that the test processes and the checkout go."""
-    def stop(number, frame):
-        for each in STOP_SIGNALS:
-            signal.signal(each, signal.SIG_IGN)
-        raise KeyboardInterrupt
+    """While this lasts, Ctrl-C and SIGTERM are only noted, in the list it gives.
 
-    before = {number: signal.signal(number, stop) for number in STOP_SIGNALS}
+    An exception raised by the signal itself could cut in between any two steps: between starting
+    a process and writing it down, or in the middle of clearing up. So the work looks at the list
+    where it can stop cleanly, and whatever was noted is raised at the end. Signals are not masked:
+    the test commands would inherit that.
+    """
+    told = []
+    before = {number: signal.signal(number, lambda number, frame: told.append(number))
+              for number in STOP_SIGNALS}
     try:
-        yield
+        yield told
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
+        _stop_if(told)
+
+
+def _stop_if(told):
+    if told:
+        raise KeyboardInterrupt
 
 
 def _kill(process):
@@ -248,26 +261,29 @@ def _kill(process):
     process.wait()
 
 
-def _test(repo, state, settings, commit):
+def _test(repo, state, settings, commit, told):
     """Run `setup` and `test` on a fresh checkout of `commit`, writing all output to a log file."""
     folder = repo.root / ".shared_agent" / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / ("%s-%s.log" % (timestamp().replace(":", ""), commit[:12]))
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    with _stoppable(), open(log, "ab") as output, state.temporary_checkout(commit, "merge") as checkout:
+    with open(log, "ab") as output, state.temporary_checkout(commit, "merge") as checkout:
         started = []
         try:
             deadline = time.monotonic() + settings.test_minutes * 60
             for command in settings.setup + settings.test:
+                _stop_if(told)
                 output.write(("$ %s\n" % command).encode())
                 output.flush()
                 # A group of its own, so that everything the command starts can be stopped with it.
                 process = subprocess.Popen(command, shell=True, cwd=checkout, env=env, stdin=subprocess.DEVNULL,
                                            stdout=output, stderr=output, start_new_session=True)
                 started.append(process)
-                try:
-                    code = process.wait(timeout=max(0, deadline - time.monotonic()))
-                except subprocess.TimeoutExpired:
+                while process.poll() is None and time.monotonic() < deadline:
+                    _stop_if(told)
+                    time.sleep(POLL)
+                code = process.poll()
+                if code is None:
                     note = "The tests were stopped after %g minutes (test_minutes), while running: %s" % (
                         settings.test_minutes, command)
                     output.write(("\nveto: %s\n" % note).encode())

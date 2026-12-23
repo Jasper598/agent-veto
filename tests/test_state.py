@@ -5,8 +5,10 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import helpers
+from vetolib import state as state_module
 from vetolib.repo import Attention
 
 WRITER = """
@@ -187,6 +189,19 @@ class Checkouts(helpers.TestCase):
         with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
             self.assertEqual((path / "readme.txt").read_text(), "base\n")
         self.assertFalse(ran.exists())
+
+    def test_ctrl_c_right_after_it_is_written_down_leaves_no_note(self):
+        real = state_module._write_json
+
+        def interrupted(path, data):
+            real(path, data)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(state_module, "_write_json", interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                with self.state.temporary_checkout(self.project_.rev(), "merge"):
+                    pass
+        self.assertEqual((self.notes(), self.registered()), ([], []))
 
     def test_removed_when_making_or_using_it_fails(self):
         with self.assertRaises(Attention):
