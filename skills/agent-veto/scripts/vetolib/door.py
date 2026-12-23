@@ -283,13 +283,15 @@ def land(repo, state, old, new, branches, tested, owner=None, answer=None, outsi
 
     Raises:
         Attention: from `move`, when Git refuses; nothing is recorded then.
-        Unforeseen: `move` returned but the branch is not at `new`; nothing is recorded then.
+        Unforeseen: `move` returned but the branch is neither at `new` nor ahead of it; nothing is
+            recorded then. A branch that is ahead did get `new`: it is recorded, and the next
+            settle() reports what came after.
     """
     info = {"branches": list(branches), "tested": tested, "owner": owner, "answer": answer,
             "outside": outside}
     state.approve(old, new, **info)
     (move or repo.fast_forward)(old, new)
     now = repo.branch_tip(repo.base)
-    if now != new:
-        raise Unforeseen("Git reported success, but %s is at %s and not at %s" % (repo.base, now, new))
+    if now is None or not repo.is_ancestor(new, now):
+        raise Unforeseen("Git reported success, but %s is at %s, which does not hold %s" % (repo.base, now, new))
     return state.append("in", main=new, healed=False, **info)
