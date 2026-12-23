@@ -12,6 +12,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from vetolib.repo import NO_HOOKS
+
 SWEPT_COMMANDS = ("merge", "allow")
 
 
@@ -187,7 +189,7 @@ class State:
         note = self._checkouts / ("%s-%s" % (command, token))
         _write_json(note, {"path": str(path)})
         try:
-            self.repo.git("worktree", "add", "--quiet", "--detach", str(path), commit)
+            self.repo.git(*NO_HOOKS, "worktree", "add", "--quiet", "--detach", str(path), commit)
             yield path
         finally:
             self._remove_checkout(note)
@@ -207,7 +209,7 @@ class State:
         if content is None:
             return
         path = Path(content["path"])
-        self.repo.git("worktree", "remove", "--force", "--force", str(path), ok=False)
+        self.repo.git(*NO_HOOKS, "worktree", "remove", "--force", "--force", str(path), ok=False)
         shutil.rmtree(path, ignore_errors=True)
         # Never `git worktree prune`: it also forgets the owner's worktrees on a detached disk.
         shutil.rmtree(self.repo.common / "worktrees" / path.name, ignore_errors=True)

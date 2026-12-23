@@ -11,6 +11,11 @@ from typing import NamedTuple
 MINIMUM_GIT = (2, 29)
 
 
+# For work in our temporary checkouts: the project's own hooks expect installed dependencies and would
+# mostly fail there. The main branch does not move in them, so they need no door.
+NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
+
+
 class Attention(Exception):
     """Somebody has to act and no change is to blame. veto.py prints it and exits 2."""
 
@@ -224,14 +229,14 @@ class Repo:
                 of this computer (a broken setting, a hook, no identity), not of the change.
         """
         subject = self.git("log", "-1", "--no-show-signature", "--format=%s", commit)
-        args = ("-c", "rerere.enabled=false", "merge", "--quiet", "--no-ff", "--no-verify", "--no-log",
-                "-m", "%s (%s)" % (subject, branch), commit)
+        args = (*NO_HOOKS, "-c", "rerere.enabled=false", "merge", "--quiet", "--no-ff", "--no-verify",
+                "--no-log", "-m", "%s (%s)" % (subject, branch), commit)
         done = self.git(*args, cwd=checkout, ok=False)
         if done.returncode == 0:
             return []
-        unmerged = self.git("diff", "--name-only", "--diff-filter=U", "-z", cwd=checkout)
+        unmerged = self.git(*NO_HOOKS, "diff", "--name-only", "--diff-filter=U", "-z", cwd=checkout)
         files = [name for name in unmerged.split("\0") if name]
         if not files:
             raise GitError(args, done.returncode, done.stderr, done.stdout)
-        self.git("merge", "--abort", cwd=checkout)
+        self.git(*NO_HOOKS, "merge", "--abort", cwd=checkout)
         return files

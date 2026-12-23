@@ -1,0 +1,355 @@
+"""veto merge: test the waiting branches as one batch and let in the good ones (handbook 4.1).
+
+Everything is imported here at the top: a batch may bring in a new veto while this one runs.
+"""
+
+import contextlib
+import os
+import signal
+import subprocess
+import time
+from typing import NamedTuple
+
+from vetolib import config, door, leaks
+from vetolib.repo import Attention
+from vetolib.state import State, timestamp
+
+TAIL_LINES = 30
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+# why -> (what the result line says, what the author has to do)
+REASONS = {
+    "missing": ("no such branch", "Check the name of the branch and hand it in again."),
+    "uncommitted": ("uncommitted files", "Commit these files in the workspace of the branch, or list them in "
+                    ".gitignore, then hand it in again."),
+    "secret": ("looks like a secret", "Rewrite the branch so that none of its commits holds it (removing it in "
+               "a later commit is not enough), then hand it in again. A made-up key for a test belongs in a "
+               "file that secrets_ok lists."),
+    "conflict": ("conflict with the main branch", "Merge the main branch into the branch, resolve these "
+                 "files, then hand it in again."),
+    "tests": ("tests failed", "Merge the main branch into the branch, make the tests pass, then hand it in "
+              "again."),
+}
+
+
+class Run(NamedTuple):
+    """One full test run. note: a sentence about a run that was stopped, or None."""
+
+    passed: bool
+    log: str
+    note: "str | None" = None
+
+
+def run(repo, args):
+    settings = config.load(repo)
+    state = State(repo)
+    # What this command answers for: (branch, commit, its record if it was refused right away).
+    if args.branches:
+        mine = [_hand_in(repo, state, branch) for branch in dict.fromkeys(args.branches)]
+    else:
+        mine = [(entry["branch"], entry["commit"], None) for entry in state.waiting()]
+    seen = {}  # the drafts that our rounds looked at, whoever handed them in
+    try:
+        with state.lock():
+            while True:
+                door.settle(repo, state)  # before every round: main may have been moved meanwhile
+                waiting = state.waiting()
+                if not waiting:
+                    break
+                seen.update(dict.fromkeys((entry["branch"], entry["commit"]) for entry in waiting))
+                _round(repo, state, settings, waiting)
+    except (Attention, KeyboardInterrupt) as stopped:
+        _report(repo, state, mine, seen)  # what was settled before the stop still has to be told
+        if isinstance(stopped, KeyboardInterrupt):
+            raise Attention("stopped before it was done; what is not listed as settled stays in the queue. "
+                            "Run veto merge again.") from None
+        raise
+    return _report(repo, state, mine, seen)
+
+
+# --- handing in
+
+
+def _hand_in(repo, state, branch):
+    """Queue what `branch` stands at, unless that can be refused at once. Needs no lock."""
+    commit = repo.rev("refs/heads/" + branch)
+    if commit is None:
+        return branch, None, _send_back(state, branch, None, "missing")
+    files = _uncommitted(repo, branch)
+    if files:
+        return branch, commit, _send_back(state, branch, commit, "uncommitted", files)
+    state.hand_in(branch, commit)
+    return branch, commit, None
+
+
+def _uncommitted(repo, branch):
+    """The files that are not committed in the worktrees of `branch`, new ones included."""
+    files = []
+    for worktree in repo.worktrees():
+        if worktree.branch != branch or not worktree.exists:
+            continue
+        fields = iter(repo.git("--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal",
+                               cwd=worktree.path).split("\0"))
+        for field in fields:
+            if field:
+                files.append(field[3:])
+                if "R" in field[:2] or "C" in field[:2]:
+                    next(fields, None)  # the name it had before
+    return files
+
+
+def _send_back(state, branch, commit, why, detail=(), log=None):
+    return state.append("back", branch=branch, commit=commit, why=why, detail=list(detail), log=log)
+
+
+def _refuse(state, entry, why, detail=(), log=None):
+    """Send a queued draft back. The record comes first: a cut in between repeats nothing."""
+    _send_back(state, entry["branch"], entry["commit"], why, detail, log)
+    state.drop(entry)
+
+
+# --- one round: check, combine, test, let in
+
+
+def _round(repo, state, settings, waiting):
+    """Settle at least one of the waiting drafts. Call while holding state.lock()."""
+    base = repo.rev("refs/heads/" + repo.base)
+    answered = {(e["branch"], e["commit"]): e["at"] for e in state.entries() if e["kind"] == "back"}
+    ready = []
+    for entry in waiting:
+        if (repo.is_ancestor(entry["commit"], base)
+                or answered.get((entry["branch"], entry["commit"]), "") > entry["at"]):
+            state.drop(entry)  # settled already: an earlier run stopped before clearing it
+            continue
+        found = leaks.find(repo, base, entry["commit"], settings.secrets_ok)
+        if found:
+            _refuse(state, entry, "secret", [
+                "%s %s%s %s" % (leak.commit[:12], leak.path, "" if leak.line is None else ":%d" % leak.line,
+                                leak.kind) for leak in found])
+        else:
+            ready.append(entry)
+    if not ready:
+        return
+    batch, heads = _combine(repo, state, base, ready)
+    if not batch:
+        return
+    _check_room(repo, base, heads[-1])
+    if settings.test:
+        _test_and_let_in(repo, state, settings, batch, heads)
+    else:
+        print("No test command is configured; letting in without a test run: %s" % _names(batch), flush=True)
+        _let_in(repo, state, heads, batch, tested=False)
+
+
+def _combine(repo, state, base, ready):
+    """Merge the drafts one after another on top of `base`.
+
+    Returns (batch, heads): the drafts that merged, and the commits, so that heads[n] holds
+    `base` and the first n of the batch. One that conflicts with main itself is sent back; one
+    that conflicts with an earlier one stays in the queue, as that one may yet be sent back.
+    """
+    batch, heads = [], [base]
+    with state.temporary_checkout(base, "merge") as checkout:
+        for entry in ready:
+            files = repo.combine(checkout, entry["branch"], entry["commit"])
+            if not files:
+                batch.append(entry)
+                heads.append(repo.git("rev-parse", "HEAD", cwd=checkout))
+            elif not batch:
+                _refuse(state, entry, "conflict", files)
+    return batch, heads
+
+
+def _check_room(repo, old, new):
+    """Stop before the tests if the checkout of main could not take `new`. Moves nothing."""
+    home = repo.home()
+    if home is None:
+        return
+    if not (home / ".git").exists():
+        raise Attention("%s is checked out at %s, which is not there. Reconnect it, or remove that worktree; "
+                        "the queue stays." % (repo.base, home))
+    # A file that was only touched would pass for an edited one without this.
+    repo.git("update-index", "-q", "--refresh", cwd=home, ok=False)
+    done = repo.git("-c", "core.quotePath=false", "read-tree", "-n", "-m", "-u", old, new, cwd=home, ok=False)
+    if done.returncode:
+        raise Attention(
+            "the checkout of %s at %s cannot take the new commits, so nothing was tested or moved and the "
+            "queue stays. Git says:\n%s\nIf it names files of the owner's, the owner has to let them in "
+            "(veto allow) or move them away; then run veto merge again."
+            % (repo.base, home, done.stderr.strip()))
+
+
+def _test_and_let_in(repo, state, settings, batch, heads):
+    """Test the whole batch. If it fails, halve until one draft is found that breaks what passed."""
+    def test(number):
+        print("Testing %s ..." % (_names(batch[:number]) or "%s itself" % repo.base), flush=True)
+        return _test(repo, state, settings, heads[number])
+
+    failed = test(len(batch))
+    if failed.passed:
+        _let_in(repo, state, heads, batch, tested=True)
+        return
+    passing, failing = 0, len(batch)  # heads[passing] passes or is main; heads[failing] fails
+    while failing - passing > 1:
+        middle = (passing + failing) // 2
+        result = test(middle)
+        if result.passed:
+            passing = middle
+        else:
+            failing, failed = middle, result
+    if passing:
+        _let_in(repo, state, heads, batch[:passing], tested=True)
+    else:
+        # Nothing has passed since the failure: is it the change, or is it this computer?
+        alone = test(0)
+        if not alone.passed:
+            raise Attention(
+                "the tests fail on %s itself, so no change is to blame and the queue stays. Repair %s or "
+                "what the tests need, then run veto merge again. If one of the waiting branches is the "
+                "repair, the owner can let it in first: veto allow <branch>.\n%sTest output: %s\n%s"
+                % (repo.base, repo.base, alone.note + "\n" if alone.note else "", alone.log,
+                   "\n".join(_tail(alone.log))))
+    _refuse(state, batch[failing - 1], "tests", [failed.note] if failed.note else [], failed.log)
+
+
+def _let_in(repo, state, heads, batch, tested):
+    """Move main from heads[0] to what holds all of `batch`, which is the front of the batch."""
+    door.land(repo, state, heads[0], heads[len(batch)], [entry["branch"] for entry in batch], tested)
+    for entry in batch:
+        state.drop(entry)
+
+
+def _names(entries):
+    return ", ".join(entry["branch"] for entry in entries)
+
+
+# --- the test run
+
+
+@contextlib.contextmanager
+def _stoppable():
+    """Ctrl-C and SIGTERM unwind the stack, once, so that the test processes and the checkout go."""
+    def stop(number, frame):
+        for each in STOP_SIGNALS:
+            signal.signal(each, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    before = {number: signal.signal(number, stop) for number in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def _kill(process):
+    """Stop the process group that `process` leads, whatever is still in it."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: PermissionError for the dead
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def _test(repo, state, settings, commit):
+    """Run `setup` and `test` on a fresh checkout of `commit`, writing all output to a log file."""
+    folder = repo.root / ".shared_agent" / "logs"
+    folder.mkdir(parents=True, exist_ok=True)
+    log = folder / ("%s-%s.log" % (timestamp().replace(":", ""), commit[:12]))
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    with _stoppable(), open(log, "ab") as output, state.temporary_checkout(commit, "merge") as checkout:
+        started = []
+        try:
+            deadline = time.monotonic() + settings.test_minutes * 60
+            for command in settings.setup + settings.test:
+                output.write(("$ %s\n" % command).encode())
+                output.flush()
+                # A group of its own, so that everything the command starts can be stopped with it.
+                process = subprocess.Popen(command, shell=True, cwd=checkout, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=output, stderr=output, start_new_session=True)
+                started.append(process)
+                try:
+                    code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    note = "The tests were stopped after %g minutes (test_minutes), while running: %s" % (
+                        settings.test_minutes, command)
+                    output.write(("\nveto: %s\n" % note).encode())
+                    return Run(False, str(log), note)
+                if code:
+                    output.write(("\nveto: the command ended with %d\n" % code).encode())
+                    return Run(False, str(log))
+            return Run(True, str(log))
+        finally:
+            for process in started:  # only now: what setup started may be what the tests need
+                _kill(process)
+
+
+def _tail(path):
+    """The last lines of a log, without reading all of it."""
+    try:
+        with open(path, "rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - 65536))
+            return [line.decode(errors="replace") for line in file.read().splitlines()[-TAIL_LINES:]]
+    except OSError as error:
+        return ["(the log cannot be read: %s)" % error]
+
+
+# --- the report
+
+
+def _how_it_is_in(repo, record, commit):
+    """"in" or "in, not tested" if `commit` is in main, else None.
+
+    Main as far as the record goes: what somebody moved there outside the door is not "in", and
+    the branch may even be gone.
+    """
+    words = None
+    for entry in reversed(record):
+        if entry["kind"] in ("init", "in"):
+            if repo.git("merge-base", "--is-ancestor", commit, entry["main"], ok=False).returncode:
+                break
+            # The oldest move that has it brought it in. "init": it was there before veto.
+            words = "in" if entry.get("tested", True) else "in, not tested"
+    return words
+
+
+def _outcome(repo, state, record, branch, commit):
+    """What became of one draft: (the words for it, its "back" record if it was sent back)."""
+    words = commit and _how_it_is_in(repo, record, commit)
+    if words:
+        return words, None
+    for entry in reversed(record):
+        if entry["kind"] == "back" and (entry["branch"], entry["commit"]) == (branch, commit):
+            return "sent back: " + REASONS[entry["why"]][0], entry
+    if any((e["branch"], e["commit"]) == (branch, commit) for e in state.waiting()):
+        return "still waiting in the queue", None
+    return "not judged: a newer draft of this branch replaced it", None
+
+
+def _report(repo, state, mine, seen):
+    """Print the results, the reasons of those sent back last. Returns the exit code."""
+    record = state.entries()
+    sent_back = []
+    for branch, commit, refused in mine:
+        if refused:  # also when the commit is in main: what was to be handed in is not committed
+            words, back = "sent back: " + REASONS[refused["why"]][0], refused
+        else:
+            words, back = _outcome(repo, state, record, branch, commit)
+        print("%s: %s" % (branch, words))
+        if back:
+            sent_back.append(back)
+    answered_for = {(branch, commit) for branch, commit, _ in mine}
+    others = ["%s (%s)" % (branch, _outcome(repo, state, record, branch, commit)[0])
+              for branch, commit in seen if (branch, commit) not in answered_for]
+    if others:
+        print("Also handled, handed in by others: %s" % ", ".join(others))
+    if not mine and not seen:
+        print("Nothing is waiting.")
+    for back in sent_back:
+        word, advice = REASONS[back["why"]]
+        at = " at %s" % back["commit"][:12] if back["commit"] else ""
+        print("\n--- %s%s was sent back: %s ---\n%s" % (back["branch"], at, word, advice))
+        for line in back["detail"]:
+            print("  " + line)
+        if back["log"]:
+            print("Test output: %s\nIts last lines:" % back["log"])
+            for line in _tail(back["log"]):
+                print("  " + line)
+    return 1 if sent_back else 0

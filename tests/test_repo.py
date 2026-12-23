@@ -234,6 +234,16 @@ class Combining(helpers.TestCase):
             hook.chmod(0o755)
         self.assertEqual(self.combine("x"), [[]])
 
+    def test_no_hook_of_the_project_runs_while_merging(self):
+        self.project_.work("x", {"a.txt": "a", "price.txt": "99\n"})
+        self.project_.work("y", {"price.txt": "98\n"})
+        ran = self.folder / "ran"
+        for name in ("prepare-commit-msg", "post-merge", "post-checkout", "post-index-change"):
+            hook = self.project_.write(".git/hooks/" + name, '#!/bin/sh\ntouch "%s"\nexit 1\n' % ran)
+            hook.chmod(0o755)
+        self.assertEqual(self.combine("x", "y"), [[], ["price.txt"]])  # merged, and a merge undone
+        self.assertFalse(ran.exists())
+
 
 FAKE_MODULE = """
 from vetolib.repo import Attention
