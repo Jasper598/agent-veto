@@ -250,7 +250,7 @@ def settle(repo, state):
         commits = _listing(repo, was, now)
         raise Outside(
             "%s moved outside the door, from %s to %s:%s\nAsk the owner: claim these commits with "
-            "veto allow, or move %s back to %s." % (base, was, now, _lines(commits), base, was),
+            "veto allow --outside, or move %s back to %s." % (base, was, now, _lines(commits), base, was),
             was, now, commits, forward=True)
     commits = _listing(repo, was, now) if known else []
     lost = _listing(repo, now, was) if known else []

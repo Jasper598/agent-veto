@@ -57,24 +57,25 @@ def _exclude_file(repo):
 
 def _base_branch(repo):
     """The branch to protect: the one already chosen, or the most likely one."""
+    chosen = None  # where the name was set
     if repo.base is not None:
-        name = repo.base
+        name, chosen = repo.base, "git config agent-veto.base"
     elif (repo.root / config.PATH).exists():
-        name = config.load(repo).base
+        name, chosen = config.load(repo).base, "%s: base" % config.PATH
     else:
         remote = repo.git("symbolic-ref", "-q", "refs/remotes/origin/HEAD", ok=False).stdout.strip()
         current = repo.git("symbolic-ref", "-q", "--short", "HEAD", ok=False).stdout.strip()
         candidates = (remote.removeprefix("refs/remotes/origin/"), "main", "master", current)
-        name = next((c for c in candidates if c and repo.rev("refs/heads/" + c)), None)
-    if name is not None and repo.rev("refs/heads/" + name):
+        name = next((c for c in candidates if c and repo.branch_tip(c)), None)
+    if name is not None and repo.branch_tip(name):
         return name
     if not repo.git("rev-list", "--max-count=1", "--all"):
         raise Attention("this repository has no commit yet. Make a first commit, then run veto init again.")
     if name is None:
         raise Attention("veto cannot tell which branch to protect. Check it out in %s, then run veto init "
                         "again." % repo.root)
-    raise Attention("there is no branch %s, which is set as the main branch. Create it, or correct the "
-                    "setting, then run veto init again." % name)
+    raise Attention('%s is "%s", and there is no branch of exactly that name. Create it, or write the name '
+                    "of a branch there, then run veto init again." % (chosen, name))
 
 
 def _uses_pytest(root):
@@ -114,6 +115,19 @@ def _detect_tests(root):
            for name in ("GNUmakefile", "makefile", "Makefile")):
         test.append("make test")
     return setup, test
+
+
+def _where_to_look(repo, base):
+    """(folder to look for tests in, what to say about it if that is not a checkout of `base`)."""
+    missing = None
+    for worktree in repo.worktrees():
+        if worktree.branch == base:
+            if worktree.exists:
+                return worktree.path, None
+            missing = worktree.path
+    current = repo.git("symbolic-ref", "-q", "--short", "HEAD", ok=False).stdout.strip() or "a detached HEAD"
+    why = ("is checked out at %s, which is not there" % missing) if missing else "is not checked out anywhere"
+    return repo.root, "%s %s: looked at the files of %s for the tests." % (base, why, current)
 
 
 def _new_settings(base, setup, test, clis):
@@ -159,9 +173,16 @@ def _exclude_lines_for(repo, place):
 def _hook_action(repo, place):
     """What init does about one hook place: "none", "install", "update", "rename" or "owner"."""
     theirs = os.path.lexists(place) and not door.is_ours(place)
-    if theirs and os.path.lexists(_before(place)):
-        raise Attention("%s is a hook that is not veto's, and the name %s is taken too. Put the two "
-                        "together or move one away, then run veto init again." % (place, _before(place)))
+    if os.path.lexists(_before(place)):
+        if theirs:
+            raise Attention("%s is a hook that is not veto's, and the name %s is taken too. Put the two "
+                            "together or move one away, then run veto init again." % (place, _before(place)))
+        recorded = (State(repo).installed() or {}).get("hooks", {})
+        if not recorded.get(str(place), {}).get("restore"):
+            # veto's hook would run whatever has that name, and uninstalling would make it the hook.
+            raise Attention("%s exists, but veto did not put it there, so it neither runs it nor takes it for "
+                            "the hook that was there before. If it is that earlier hook, move it back to %s; "
+                            "otherwise move it somewhere else. Then run veto init again." % (_before(place), place))
     if door._in_order(place):
         return "none"
     if not door.can_write(repo, place):
@@ -177,6 +198,7 @@ class _Plan:
     settings: str  # the whole text of config.toml
     write_settings: bool
     test: list
+    note: "str | None"  # where the tests were looked for, when not on the main branch
     clis: list
     hooks: list  # of (place, action)
     lines: list  # for info/exclude, those that are not there yet
@@ -190,8 +212,10 @@ def _plan(repo):
                         "sign in, then run veto init again.")
     base = _base_branch(repo)
     existing = _read(repo.root / config.PATH)
+    note = None
     if existing is None:
-        setup, test = _detect_tests(repo.root)
+        folder, note = _where_to_look(repo, base)
+        setup, test = _detect_tests(folder)
         settings = _new_settings(base, setup, test, clis)
     else:
         loaded = config.load(repo)
@@ -206,7 +230,7 @@ def _plan(repo):
             wanted += _exclude_lines_for(repo, place)
     present = {line.rstrip() for line in (_read(_exclude_file(repo)) or b"").split(b"\n")}
     lines = [line for line in dict.fromkeys(wanted) if os.fsencode(line) not in present]
-    return _Plan(base, settings, existing is None, test, clis, hooks, lines)
+    return _Plan(base, settings, existing is None, test, note, clis, hooks, lines)
 
 
 def _by_hand(place):
@@ -221,6 +245,8 @@ def _show(repo, plan):
     print("Found:")
     print("  main branch: %s" % plan.base)
     print("  test commands: %s" % (", ".join(plan.test) or "none"))
+    if plan.note:
+        print("    %s" % plan.note)
     print("  installed CLIs: %s" % ", ".join(plan.clis))
     if not plan.test:
         print("\nThere is no test command. Without tests nothing checks a small change: only passwords and "
@@ -271,7 +297,7 @@ def _record(repo, state, plan):
             continue
         # "restore": uninstalling gives the place back to the hook that now has the name BEFORE.
         entry = hooks.setdefault(str(place), {"restore": False})
-        if action == "rename" or action in ("none", "update") and os.path.lexists(_before(place)):
+        if action == "rename":
             entry["restore"] = True
         if action != "none":
             note_folders(place)
@@ -311,7 +337,7 @@ def _apply(repo, state, plan):
 def _record_position(repo, state):
     """Note where the main branch stands, without silently accepting a change from outside."""
     if not any(entry.get("kind") in ("init", "in") for entry in state.entries()):
-        state.append("init", main=repo.rev("refs/heads/" + repo.base))
+        state.append("init", main=repo.branch_tip(repo.base))
         return
     healed = door.settle(repo, state)
     if healed:
@@ -347,12 +373,16 @@ def verify_door(repo, state):
 
 def _init(repo, yes):
     plan = _plan(repo)  # before anything is made, so that a refusal leaves nothing behind
-    _show(repo, plan)
     if not yes:
+        _show(repo, plan)
         print("\nNothing was changed. Run veto init --yes to do this.")
         return 0
     with State(repo).lock():
         _clear_temporary_files(repo, State(repo))
+        # Look again: another veto may have changed things while this one waited for the lock.
+        repo = Repo(repo.root)
+        plan = _plan(repo)
+        _show(repo, plan)
         _apply(repo, State(repo), plan)
         repo = Repo(repo.root)  # it has a base branch now
         _record_position(repo, State(repo))
@@ -367,6 +397,12 @@ def _init(repo, yes):
 def _unset_base(repo, newline_added):
     """Remove agent-veto.base, leaving .git/config byte for byte as it was where that can be."""
     path = repo.common / "config"
+    failed = "agent-veto.base could not be removed from %s: %s\nveto's record is kept: see to this, then run " \
+             "veto uninstall --yes again."
+    busy = path.with_name("config.lock")
+    if os.path.lexists(busy):
+        raise Attention(failed % (path, "%s is there, so another Git command is writing the settings, or one "
+                                        "was cut off (then delete that file)." % busy))
     content = path.read_bytes()
     # `git config --unset` keeps the section header when a comment precedes it, so the section that
     # holds nothing else is cut out by hand.
@@ -376,7 +412,9 @@ def _unset_base(repo, newline_added):
         if newline_added and alone.end() == len(content) and rest.endswith(b"\n"):
             rest = rest[:-1]
         _write(path, rest)
-    repo.git("config", "--local", "--unset-all", "agent-veto.base", ok=False)
+    done = repo.git("config", "--local", "--unset-all", "agent-veto.base", ok=False)
+    if _local_base(repo) is not None:
+        raise Attention(failed % (path, done.stderr.strip() or "it is still set."))
 
 
 def _remove_lines(path, record):
@@ -422,8 +460,10 @@ def _removals(repo, state):
         before = _before(place)
         entry = recorded.get(str(place))
         ours = door.is_ours(place)
-        # A place that is not on record counts only while our hook is in it (a door locked by hand).
-        restore = (entry["restore"] if entry else ours) and os.path.lexists(before)
+        # Only what init renamed is the earlier hook: any other file of that name is not veto's to move.
+        restore = bool(entry and entry["restore"]) and os.path.lexists(before)
+        if ours and not restore and os.path.lexists(before):
+            by_hand.append("%s is left where it is: veto did not save it, so it is not made the hook." % before)
         if ours and not door.can_write(repo, place):
             by_hand.append("Remove %s yourself: veto does not write there. Other repositories may use it, "
                            "and without agent-veto.base it does nothing here." % place)
@@ -450,9 +490,28 @@ def _removals(repo, state):
 
 
 def _not_let_in(repo, state):
-    return [entry for entry in state.waiting()
-            if repo.git("merge-base", "--is-ancestor", entry["commit"], "refs/heads/%s" % repo.base,
-                        ok=False).returncode != 0]
+    tip = repo.branch_tip(repo.base) if repo.base else None
+    return [entry for entry in state.waiting() if not (tip and repo.is_ancestor(entry["commit"], tip))]
+
+
+def _not_through_door(repo, state):
+    """What to say about commits on the main branch that did not come through the door, or None.
+
+    Only looks. door.settle() would write to the record.
+    """
+    was = next((e["main"] for e in reversed(state.entries()) if e.get("kind") in ("init", "in")), None)
+    if was is None or repo.base is None:
+        return None
+    now = repo.branch_tip(repo.base)
+    if now == was:
+        return None
+    if now and repo.rev(was) and repo.is_ancestor(was, now):
+        if state.approval(was, now) is not None or door._remote_has(repo, now):
+            return None
+        return ("These commits on %s did not go through the door (nothing is done about them):%s"
+                % (repo.base, door._lines(door._listing(repo, was, now))))
+    return ("%s did not get to where it is through the door: it stood at %s and is at %s."
+            % (repo.base, was[:12], now[:12] if now else "no commit"))
 
 
 def _uninstall(repo, yes):
@@ -466,6 +525,9 @@ def _uninstall(repo, yes):
         print("Handed in and not let in yet (their branches stay as they are):")
         for entry in waiting:
             print("  %s at %s" % (entry["branch"], entry["commit"][:12]))
+    warning = _not_through_door(repo, state)
+    if warning:
+        print(warning)
     if yes:
         with state.lock():
             _clear_temporary_files(repo, state)  # first: a folder that holds one is not empty
