@@ -404,7 +404,8 @@ class CommandLine(helpers.TestCase):
         for args, seen in ((("init",), "('yes', False)"), (("uninstall", "--yes"), "('yes', True)"),
                            (("status",), "status main"), (("merge",), "('branches', [])"),
                            (("allow", "--said", "yes"), "('branch', None)"),
-                           (("allow", "login", "--item", "7"), "('item', '7'), ('said', None)")):
+                           (("allow", "--said", "yes", "--outside"), "('outside', True)"),
+                           (("allow", "login", "--item", "7"), "('item', '7'), ('outside', False), ('said', None)")):
             done = self.project().veto("-C", project.root, *args, skill=self.skill)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn(seen, done.stdout)
