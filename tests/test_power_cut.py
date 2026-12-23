@@ -223,7 +223,7 @@ SCENARIOS = {
     "allow edited": cut_allow(["--said", "go"], edited=("a.txt", "b.txt")),
     "allow branch": cut_allow(["login", "--item", "7"], branches=["login"], answer="7:e2", title="add c (login)",
                               branch=True),
-    "allow outside": cut_allow(["--said", "go"], title="outside", left=" M a.txt", edited=("a.txt",),
+    "allow outside": cut_allow(["--said", "go", "--outside"], title="outside", left=" M a.txt", edited=("a.txt",),
                                outside=True),
     "init": cut_install(["init", "--yes"]),
     "uninstall": cut_install(["uninstall", "--yes"], installed_before=True),
@@ -277,7 +277,7 @@ class PowerCut(unittest.TestCase):
         self.check("allow staged", "replace approvals", "git commit-tree", "git update-ref", "record in")
 
     def test_allow_of_every_edited_file_with_said(self):
-        self.check("allow edited", "git add", "replace approvals", "git update-ref", "record in")
+        self.check("allow edited", "git update-index", "replace approvals", "git update-ref", "record in")
 
     def test_allow_of_a_branch(self):
         self.check("allow branch", "git worktree add", "git merge", "git worktree remove", "record in",

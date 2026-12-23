@@ -83,6 +83,17 @@ class Init(Installing):
         self.assertEqual((project.root / ".git/agent-veto/log.jsonl").read_bytes(), record)
 
 
+class Spelling(Installing):
+    def test_a_shortened_word_is_not_taken_for_the_whole_one(self):
+        project = self.scene()
+        before = snapshot(project.root)
+        for args in (("init", "--y"), ("uninstall", "--y"), ("ini",), ("allow", "--sai", "go")):
+            done = project.veto(*args)
+            self.assertEqual(done.returncode, 2, done.stdout)
+            self.assertIn("usage:", done.stderr)
+        self.assertEqual(snapshot(project.root), before)
+
+
 class MainBranch(Installing):
     def chosen(self, project):
         self.init(project)
@@ -106,6 +117,16 @@ class MainBranch(Installing):
         project.git("branch", "-m", "main", "trunk")
         self.assertEqual(self.chosen(project), "trunk")
 
+    def test_the_setting_has_to_name_a_branch_exactly(self):
+        project = self.scene()
+        project.commit({}, "second")
+        project.configure(base="main~1")
+        before = snapshot(project.root)
+        for args in ((), ("--yes",)):
+            out = self.init(project, code=2, args=args)
+            self.assertIn('config.toml: base is "main~1"', out)
+        self.assertEqual(snapshot(project.root), before)
+
     def test_without_a_commit_it_asks_for_one(self):
         project = self.scene()
         project.git("checkout", "--quiet", "--orphan", "empty")
@@ -115,6 +136,22 @@ class MainBranch(Installing):
 
 
 class Found(Installing):
+    REAL = '{"scripts": {"test": "node t.js"}}'
+
+    def test_the_tests_of_the_main_branch_count_not_those_of_a_draft(self):
+        project = self.scene({"package.json": self.REAL})
+        project.git("checkout", "--quiet", "-b", "draft")
+        project.commit({"package.json": None}, "no tests here")
+        project.git("worktree", "add", "--quiet", self.folder / "main there", "main")
+        self.init(project)
+        self.assertEqual(config.load(project.repo()).test, ["npm test"])
+
+    def test_with_main_checked_out_nowhere_it_says_where_it_looked(self):
+        project = self.scene({"package.json": self.REAL})
+        project.git("checkout", "--quiet", "-b", "draft")
+        out = self.init(project, args=())
+        self.assertIn("main is not checked out anywhere: looked at the files of draft", out)
+
     def test_test_commands_of_the_common_kinds(self):
         real = '{"scripts": {"test": "node t.js"}}'
         npm = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'

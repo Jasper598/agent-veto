@@ -1,5 +1,6 @@
 """vetolib/allow.py through veto.py (handbook 4.2)."""
 
+import shlex
 import unittest
 
 import helpers
@@ -54,6 +55,30 @@ class OwnWork(Allowing):
             project.write(name, "changed\n")
         self.allow(project, "--said", "go")
         self.assertEqual(self.subject(project), "Owner's own change: .gitignore, a.txt, b.txt and 1 more")
+
+    def test_a_file_only_registered_with_add_N_is_new_and_stays_out(self):
+        project = self.scene()
+        project.write("a.txt", "mine\n")
+        project.write("draft.txt", "private\n")
+        project.git("add", "--intent-to-add", "draft.txt")
+        out = self.allow(project, "--said", "go")
+        self.assertEqual(self.subject(project), "Owner's own change: a.txt")
+        self.assertNotIn("draft.txt", project.git("ls-tree", "--name-only", "main"))
+        self.assertRegex(out, "New files, which are not added for the owner.*:\n  draft.txt")
+        self.assertNotIn("not let in:\n  draft.txt", out)
+
+    def test_files_left_by_a_refused_merge_are_not_taken_for_the_owners(self):
+        project = self.scene()
+        tip = project.work("login", {"login.py": "x\n"})
+        before = project.rev()
+        refused = project.git("merge", "--quiet", "login", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        out = self.allow(project, "--said", "my change", code=2)
+        self.assertEqual((project.rev(), self.came_in(project)), (before, []))
+        command = "git -C %s read-tree -m -u %s %s" % (shlex.quote(str(project.root)), tip, before)
+        self.assertIn(command, out)
+        project.git(*shlex.split(command)[1:])
+        self.assertEqual(project.git("status", "--porcelain"), "")
 
     def test_nothing_changed(self):
         project = self.scene()
@@ -134,6 +159,40 @@ class OneAnswer(Allowing):
         self.assertEqual(self.in_main(project, "a.txt"), "second")
 
 
+class AfterACut(Allowing):
+    def test_the_move_that_was_cut_off_is_reported_and_nothing_else_is_taken(self):
+        project = self.scene()
+        tip = project.work("login", {"login.py": "x\n"})
+        base = project.rev()
+        project.state().approve(base, tip, branches=["login"], tested=False, owner="take login",
+                                answer=None, outside=False)
+        project.git("merge", "--quiet", "--ff-only", "login")  # moved, and the power went before the record
+        project.write("a.txt", "mine, for later\n")
+        out = self.allow(project, "--said", "when will it be done?")
+        self.assertIn("take login", out)
+        self.assertIn("login", out)
+        self.assertIn("Nothing else was done", out)
+        self.assertEqual((project.rev(), self.edited(project)), (tip, ["a.txt"]))
+        self.assertEqual([e["owner"] for e in self.came_in(project)], ["take login"])
+        self.allow(project, "--said", "when will it be done?")  # the words were not used up
+
+    def test_old_drafts_leave_the_queue_before_the_branch_goes_in(self):
+        project = self.scene()
+        project.state().hand_in("login", project.work("login", {"login.py": "old\n"}))
+        workspace = project.worktree("login")
+        project.write("login.py", "rewritten\n", cwd=workspace)
+        project.git("commit", "--quiet", "--all", "--amend", "-m", "rewritten", cwd=workspace)
+        cut = helpers.python("import os, sys, veto\nfrom vetolib.state import State\n"
+                             "append = State.append\n"
+                             "def stop(*args, **more):\n    append(*args, **more)\n    os._exit(9)\n"
+                             "State.append = stop\n"
+                             "veto.main(['-C', sys.argv[1], 'allow', 'login', '--said', 'go'])\n", project.root)
+        code, out, error = helpers.finish(cut)
+        self.assertEqual(code, 9, out + error)
+        self.assertEqual(self.in_main(project, "login.py"), "rewritten")
+        self.assertEqual(project.state().waiting(), [])
+
+
 class Branch(Allowing):
     def test_it_goes_in_without_a_test_and_leaves_the_queue(self):
         project = self.scene(test=["false"])
@@ -162,7 +221,31 @@ class Branch(Allowing):
     def test_no_such_branch(self):
         self.assertIn("there is no branch nope", self.allow(self.scene(), "nope", "--said", "go", code=2))
 
-    def test_a_conflict_is_sent_back_and_the_answer_still_holds(self):
+    def test_only_the_exact_name_of_a_branch_counts(self):
+        project = self.scene()
+        project.work("login", {"login.py": "1\n"})
+        project.work("login", {"login.py": "2\n"})
+        project.git("tag", "release", "login")
+        for name in ("login~1", "release"):
+            self.assertIn("there is no branch " + name, self.allow(project, name, "--said", "go", code=2))
+        self.assertEqual(self.came_in(project), [])
+
+    def test_work_left_uncommitted_is_looked_for_even_when_the_branch_is_in(self):
+        project = self.scene()
+        project.write("not committed.py", "x\n", cwd=project.worktree("login"))
+        out = self.allow(project, "login", "--said", "go", code=2)
+        self.assertIn("not committed.py", out)
+        self.assertNotIn("already in", out)
+
+    def test_a_workspace_that_is_not_there_is_said_and_does_not_stop_it(self):
+        project = self.scene()
+        project.work("login", {"login.py": "x\n"})
+        project.worktree("login").rename(self.folder / "unplugged")
+        out = self.allow(project, "login", "--said", "go")
+        self.assertIn("cannot be checked", out)
+        self.assertEqual(self.came_in(project)[-1]["branches"], ["login"])
+
+    def test_a_conflict_is_sent_back_and_the_answer_holds_for_that_branch_only(self):
         project = self.scene()
         orca = FakeOrca(self)
         orca.events(said("take it", answers=None))
@@ -177,7 +260,13 @@ class Branch(Allowing):
         back = project.state().entries()[-1]
         self.assertEqual((back["kind"], back["branch"], back["commit"], back["why"], back["detail"], back["log"]),
                          ("back", "login", project.rev("login"), "conflict", ["a.txt"], None))
-        self.allow(project, "search", "--item", "7")
+        self.assertEqual(back["answer"], "7:e2")
+        self.assertIn("already used", self.allow(project, "search", "--item", "7", code=2))
+        self.assertIn("already used", self.allow(project, "--item", "7", code=2))
+        workspace = project.worktree("login")
+        project.git("merge", "--quiet", "main", cwd=workspace, check=False)
+        project.commit({"a.txt": "both\n"}, "settle the clash", cwd=workspace)
+        self.allow(project, "login", "--item", "7")
         self.assertEqual(self.came_in(project)[-1]["answer"], "7:e2")
 
     def test_work_not_committed_in_its_workspace_stops_it(self):
@@ -232,7 +321,11 @@ class Outside(Allowing):
 
         project.write("a.txt", "not claimed with them\n")
         claimed = project.rev()
-        out = self.allow(project, "--said", "that was me")
+        out = self.allow(project, "--said", "that was me", code=2)
+        self.assertIn("a price from somewhere", out)
+        self.assertIn("claim these commits with veto allow --outside", out)
+        self.assertEqual(self.came_in(project), [])
+        out = self.allow(project, "--said", "that was me", "--outside")
         self.assertIn("a price from somewhere", out)
         self.assertEqual((project.rev(), self.edited(project)), (claimed, ["a.txt"]))
         [entry] = self.came_in(project)
@@ -246,9 +339,16 @@ class Outside(Allowing):
     def test_history_rewritten_outside_cannot_be_claimed(self):
         project = self.scene()
         project.unguarded("commit", "--quiet", "--amend", "--allow-empty", "-m", "rewritten")
-        out = self.allow(project, "--said", "mine", code=2)
+        out = self.allow(project, "--said", "mine", "--outside", code=2)
         self.assertIn("rewound or rewritten", out)
         self.assertEqual(self.came_in(project), [])
+
+    def test_outside_with_nothing_from_outside_says_so(self):
+        project = self.scene()
+        project.write("a.txt", "mine\n")
+        self.assertIn("no commits from outside", self.allow(project, "--said", "go", "--outside", code=2))
+        self.assertIn("leave out the branch", self.allow(project, "a", "--said", "go", "--outside", code=2))
+        self.assertEqual((self.came_in(project), self.edited(project)), ([], ["a.txt"]))
 
 
 if __name__ == "__main__":
