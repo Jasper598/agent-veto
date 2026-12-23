@@ -5,8 +5,10 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import helpers
+from vetolib import state as state_module
 from vetolib.repo import Attention
 
 WRITER = """
@@ -172,13 +174,34 @@ class Checkouts(helpers.TestCase):
         self.assertEqual((self.notes(), self.registered()), ([], []))
 
     def test_written_down_before_it_is_made(self):
+        # A filter runs while the files are being checked out (hooks are switched off for this).
         seen = self.folder / "seen"
-        hook = self.project_.write(".git/hooks/post-checkout",
-                                   '#!/bin/sh\ncat "$(git rev-parse --git-common-dir)"/agent-veto/'
-                                   'checkouts/merge-* > "%s"\n' % seen)
-        hook.chmod(0o755)
+        self.project_.git("config", "filter.peek.smudge",
+                          'cat "%s"/agent-veto/checkouts/merge-* > "%s"; cat' % (self.project_.root / ".git", seen))
+        self.project_.write(".git/info/attributes", "readme.txt filter=peek\n")
         with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
             self.assertEqual(json.loads(seen.read_text()), {"path": str(path)})
+
+    def test_the_projects_hooks_do_not_run_in_it(self):
+        ran = self.folder / "ran"
+        for name in ("post-checkout", "post-index-change"):
+            self.project_.write(".git/hooks/" + name, '#!/bin/sh\ntouch "%s"\nexit 1\n' % ran).chmod(0o755)
+        with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
+            self.assertEqual((path / "readme.txt").read_text(), "base\n")
+        self.assertFalse(ran.exists())
+
+    def test_ctrl_c_right_after_it_is_written_down_leaves_no_note(self):
+        real = state_module._write_json
+
+        def interrupted(path, data):
+            real(path, data)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(state_module, "_write_json", interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                with self.state.temporary_checkout(self.project_.rev(), "merge"):
+                    pass
+        self.assertEqual((self.notes(), self.registered()), ([], []))
 
     def test_removed_when_making_or_using_it_fails(self):
         with self.assertRaises(Attention):

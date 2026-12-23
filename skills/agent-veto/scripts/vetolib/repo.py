@@ -5,10 +5,17 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import NamedTuple
 
 MINIMUM_GIT = (2, 29)
+LIST_PAUSES = (0.01, 0.02, 0.05, 0.1, 0.2)  # seconds before each new try of `git worktree list`
+
+
+# For work in our temporary checkouts: the project's own hooks expect installed dependencies and would
+# mostly fail there. The main branch does not move in them, so they need no door.
+NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 
 
 class Attention(Exception):
@@ -161,8 +168,18 @@ class Repo:
         return done.returncode == 0
 
     def _list_worktrees(self):
+        listing = ("worktree", "list", "--porcelain")
+        # It fails for a moment while another veto is removing its temporary checkout.
+        for pause in LIST_PAUSES:
+            done = self.git(*listing, ok=False)
+            if done.returncode == 0:
+                out = done.stdout.rstrip("\n")
+                break
+            time.sleep(pause)
+        else:
+            out = self.git(*listing)  # the last try: a failure that stays is reported
         found = []
-        for block in self.git("worktree", "list", "--porcelain").split("\n\n"):
+        for block in out.split("\n\n"):
             fields = dict(line.partition(" ")[::2] for line in block.split("\n"))
             if "worktree" in fields:
                 branch = fields.get("branch")
@@ -224,14 +241,14 @@ class Repo:
                 of this computer (a broken setting, a hook, no identity), not of the change.
         """
         subject = self.git("log", "-1", "--no-show-signature", "--format=%s", commit)
-        args = ("-c", "rerere.enabled=false", "merge", "--quiet", "--no-ff", "--no-verify", "--no-log",
-                "-m", "%s (%s)" % (subject, branch), commit)
+        args = (*NO_HOOKS, "-c", "rerere.enabled=false", "merge", "--quiet", "--no-ff", "--no-verify",
+                "--no-log", "-m", "%s (%s)" % (subject, branch), commit)
         done = self.git(*args, cwd=checkout, ok=False)
         if done.returncode == 0:
             return []
-        unmerged = self.git("diff", "--name-only", "--diff-filter=U", "-z", cwd=checkout)
+        unmerged = self.git(*NO_HOOKS, "diff", "--name-only", "--diff-filter=U", "-z", cwd=checkout)
         files = [name for name in unmerged.split("\0") if name]
         if not files:
             raise GitError(args, done.returncode, done.stderr, done.stdout)
-        self.git("merge", "--abort", cwd=checkout)
+        self.git(*NO_HOOKS, "merge", "--abort", cwd=checkout)
         return files
