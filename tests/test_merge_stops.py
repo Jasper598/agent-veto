@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import subprocess
 import unittest
 
 import merge_helpers
@@ -58,6 +59,17 @@ class NobodyIsBlamed(merge_helpers.ShopCase):
                                                 "picture": "still waiting in the queue"})
         self.assertIn("broken on purpose", done.stdout)
         self.assertEqual((backs(project), waiting(project)), ([("bad", "tests")], ["picture"]))
+
+    def test_an_earlier_refusal_is_not_the_answer_when_this_time_there_was_none(self):
+        down = self.folder / "down"
+        project = self.shop(setup=["test ! -f " + shlex.quote(str(down))])
+        project.work("bad", BROKEN)
+        self.merge(project, "bad", code=1)
+        down.touch()
+        done = self.merge(project, "bad", code=2)
+        self.assertEqual(answers(done.stdout), {"bad": "still waiting in the queue"})
+        self.assertNotIn("broken on purpose", done.stdout)
+        self.assertNotIn("sent back", done.stdout)
 
     def test_git_cannot_merge(self):
         project = self.shop()
@@ -152,6 +164,34 @@ class TheOwnersWork(merge_helpers.ShopCase):
         self.merge(project, "x")
         self.assertEqual((project.root / "other.txt").read_text(), "MINE\n")
         self.assertEqual((project.root / "touched.txt").read_text(), "new\n")
+
+    def refused_merge(self, project):
+        """Somebody merges "banner" into main by hand: the door refuses, the files are there."""
+        project.work("banner", {"banner.txt": "sale\n"})
+        self.assertNotEqual(project.git("merge", "--quiet", "banner", check=False).returncode, 0)
+        self.assertTrue((project.root / "banner.txt").exists())
+
+    def test_what_a_refused_merge_left_is_cleared_with_the_command_it_prints(self):
+        project = self.shop()
+        self.refused_merge(project)
+        project.work("x", {"banner.txt": "another\n"})
+        done = self.merge(project, "x", code=2)
+        command = "git -C %s read-tree -m -u %s %s" % (
+            shlex.quote(str(project.root)), project.rev("banner"), project.rev())
+        self.assertIn("banner", done.stderr)
+        self.assertIn("\n    %s\n" % command, done.stderr)
+        subprocess.run(command, shell=True, check=True)
+        self.assertEqual(answers(self.merge(project, "x").stdout), {"x": "in"})
+
+    def test_a_leftover_that_cannot_be_told_apart_is_not_to_be_guessed_at(self):
+        project = self.shop()
+        self.refused_merge(project)
+        project.work("banner", {"banner.txt": "big sale\n"})  # the writer went on
+        done = self.merge(project, "banner", code=2)
+        self.assertIn("Use only the two commits that the door printed", done.stderr)
+        self.assertIn("touch nothing and ask the owner", done.stderr)
+        for guess in ("newest", "nothing is lost", "read-tree -m -u %s" % project.rev("banner")):
+            self.assertNotIn(guess, done.stderr)
 
     def test_the_checkout_of_main_is_missing(self):
         project = self.shop()
