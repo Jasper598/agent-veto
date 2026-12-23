@@ -23,6 +23,8 @@ while read -r old new ref; do
       deny "refusing to delete $BASE" ;;
   esac
   git merge-base --is-ancestor "$cur" "$new" || deny "refusing to rewrite the history of $BASE"
+  [ ! -e "$common/agent-veto/safe-mode.json" ] ||
+    deny "safe mode: nothing goes into $BASE until the owner says so. Run: veto status"
   remote=$(git config --get agent-veto.trustRemote)
   case $remote in
     refs/remotes/?*) git merge-base --is-ancestor "$new" "$remote" 2>/dev/null && continue ;;

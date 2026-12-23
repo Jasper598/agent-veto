@@ -3,6 +3,7 @@
 import unittest
 
 from hook_gate import Gate, scenarios
+from vetolib import door
 
 
 class Unapproved(Gate):
@@ -102,6 +103,47 @@ class Approved(Gate):
         project.git("merge", "--quiet", "A")
         self.assertEqual(project.rev(), project.rev("A"))
         self.assertStopped(project, "reset", "--quiet", "--hard", "HEAD~1")
+
+
+class SafeMode(Gate):
+    """While safe-mode.json is there, nothing moves main (handbook 4.8). Not part of the 91."""
+
+    def in_safe_mode(self, content="{}"):
+        project = self.new()
+        self.approve(project, "A")
+        (project.root / ".git/agent-veto/safe-mode.json").write_text(content)
+        return project
+
+    def assertRefusedAsSafeMode(self, project, *args):
+        before, after, done = self.attempt(project, args)
+        self.assertEqual(after, before, "main moved")
+        self.assertIn("agent-veto: safe mode", done.stderr)
+
+    def test_the_approved_commit_is_stopped(self):
+        self.assertRefusedAsSafeMode(self.in_safe_mode(), "merge", "A")
+
+    def test_an_empty_file_is_enough(self):
+        self.assertRefusedAsSafeMode(self.in_safe_mode(""), "merge", "A")
+
+    def test_what_the_trusted_remote_has_is_stopped(self):
+        project = self.in_safe_mode()
+        project.git("update-ref", "refs/remotes/origin/main", "C")
+        project.git("config", "agent-veto.trustRemote", "refs/remotes/origin/main")
+        self.assertRefusedAsSafeMode(project, "merge", "--ff-only", "C")
+
+    def test_tidying_refs_and_work_branches_stay_free(self):
+        project = self.in_safe_mode()
+        self.assertUntouched(project, "pack-refs", "--all", "--prune")
+        self.assertUntouched(project, "gc", "--quiet")
+        self.assertUntouched(project, "branch", "--quiet", "-D", "C")
+
+    def test_the_door_still_passes_its_self_test(self):
+        self.assertTrue(door.probe(self.in_safe_mode().repo()))
+
+    def test_after_the_file_is_gone_the_approved_commit_goes_in(self):
+        project = self.in_safe_mode()
+        (project.root / ".git/agent-veto/safe-mode.json").unlink()
+        self.assertMoved(project, "merge", "A", to="A")
 
 
 class Count(unittest.TestCase):
