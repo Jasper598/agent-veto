@@ -96,7 +96,7 @@ def _own_work(repo, state, answer, allowed):
               % (repo.base, done["main"][:12]))
         if answer.id is None:
             print("If the owner has said the same words about newer changes, ask them on an Orca item and "
-                  "use --item.")
+                  "use --item, or quote more of what they said, still in their exact words.")
         if there:
             _left_outside(repo, home)
         return 0

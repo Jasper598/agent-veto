@@ -136,7 +136,7 @@ def _new_settings(base, setup, test, clis):
         'setup = %s  # run first in a fresh checkout, e.g. ["pnpm install --frozen-lockfile"]' % value(setup),
         "test = %s  # the full test, run once for each batch; [] records every entry as untested" % value(test),
         "test_minutes = 30",
-        'language = "Simplified Chinese"  # the language advice is written in',
+        'language = "English"  # advice is written in this; the lead changes it to the language the owner speaks',
         'secrets_ok = []  # files that may hold fake keys, e.g. ["tests/fakes/**"]',
         'generated = ["*.lock", "package-lock.json", "pnpm-lock.yaml", "dist/**"]  # skipped in code advice',
     ]

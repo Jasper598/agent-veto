@@ -1,4 +1,4 @@
-"""The scene of the 90 door scenarios (test_hook*.py): a locked main branch and two branches.
+"""The scene of the 91 door scenarios (test_hook*.py): a locked main branch and two branches.
 
 Every scenario makes its own scene and checks that it came out as meant before it tries anything.
 Where the question is what veto says, door.probe() and door.settle() answer it, not the test.

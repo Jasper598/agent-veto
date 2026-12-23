@@ -65,12 +65,25 @@ class Approved(Gate):
         self.assertEqual(project.git("rev-list", "--count", "main..A"), "2")
         self.assertStopped(project, "merge", "A")
 
-    def test_an_approval_is_worthless_once_main_has_moved(self):
+    def test_merging_a_second_approved_branch_into_the_moved_main_is_stopped(self):
         project = self.new()
         self.approve(project, "A")
         self.approve(project, "C")
         self.assertMoved(project, "merge", "--quiet", "A", to="A")
         self.assertStopped(project, "merge", "--no-ff", "-m", "m", "C")
+
+    def test_an_approval_holds_only_from_the_commit_it_names(self):
+        project = self.new()
+        project.git("checkout", "--quiet", "-b", "top", "A")
+        project.commit({"A.txt": "A\ntop\n"}, "top")
+        project.git("checkout", "--quiet", "main")
+        self.assertEqual(project.git("rev-list", "--count", "A..top"), "1")
+        self.approve(project, "A")
+        self.approve(project, "top")  # both from where main is now
+        self.assertMoved(project, "merge", "--quiet", "--ff-only", "A", to="A")
+        self.assertStopped(project, "merge", "--quiet", "--ff-only", "top")
+        self.approve(project, "top", onto="A")
+        self.assertMoved(project, "merge", "--quiet", "--ff-only", "top", to="top")
 
     def test_rebased_and_approved_again_it_goes_in(self):
         project = self.new()
@@ -93,4 +106,4 @@ class Approved(Gate):
 
 class Count(unittest.TestCase):
     def test_no_scenario_of_the_two_groups_is_missing(self):
-        self.assertEqual([scenarios(Unapproved), scenarios(Approved)], [7, 7])
+        self.assertEqual([scenarios(Unapproved), scenarios(Approved)], [7, 8])

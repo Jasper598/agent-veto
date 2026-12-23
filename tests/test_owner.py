@@ -6,7 +6,7 @@ from argparse import Namespace
 from unittest import mock
 
 import helpers
-from stand_ins import FakeOrca, asked, said, script
+from stand_ins import FakeOrca, asked, said
 from vetolib import owner
 from vetolib.repo import Attention
 

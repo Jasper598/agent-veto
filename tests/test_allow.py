@@ -3,33 +3,8 @@
 import unittest
 
 import helpers
-from stand_ins import FakeOrca, cut_everywhere, said
-
-BASE_FILES = {"a.txt": "a\n", "b.txt": "b\n", "gone.txt": "g\n", ".gitignore": "*.local\n"}
-
-
-class Allowing(helpers.TestCase):
-    def scene(self, **settings):
-        project = self.project(BASE_FILES)
-        project.configure(**settings)
-        return project
-
-    def allow(self, project, *args, code=0):
-        done = project.veto("allow", *args)
-        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
-        return done.stdout + done.stderr
-
-    def came_in(self, project):
-        return [entry for entry in project.state().entries() if entry["kind"] == "in"]
-
-    def subject(self, project):
-        return project.git("log", "-1", "--format=%s", "main")
-
-    def in_main(self, project, path):
-        return project.git("show", "main:" + path)
-
-    def edited(self, project):
-        return project.git("diff", "--name-only", "HEAD").split()
+from allow_scene import Allowing
+from stand_ins import FakeOrca, said
 
 
 class OwnWork(Allowing):
@@ -153,6 +128,7 @@ class OneAnswer(Allowing):
         out = self.allow(project, "--said", "go")
         self.assertIn("Already let in", out)
         self.assertIn("--item", out)
+        self.assertIn("quote more of what they said", out)
         self.assertEqual(project.rev(), first)
         self.allow(project, "--said", "yes, the second one too")
         self.assertEqual(self.in_main(project, "a.txt"), "second")
@@ -273,86 +249,6 @@ class Outside(Allowing):
         out = self.allow(project, "--said", "mine", code=2)
         self.assertIn("rewound or rewritten", out)
         self.assertEqual(self.came_in(project), [])
-
-
-class PowerCut(Allowing):
-    """Cut after every change and run again: the same things in once, and nothing else taken."""
-
-    def check(self, project, seen):
-        expected, branches, answer = seen
-        self.assertEqual(project.git("rev-parse", "main^{tree}"), expected["tree"])
-        self.assertEqual(self.subject(project), expected["subject"])
-        self.assertEqual(self.edited(project), expected["edited"])
-        self.assertEqual([(e["branches"], e["answer"], e["owner"]) for e in self.came_in(project)],
-                         [(branches, answer, "go")])
-        self.assertEqual(project.state().waiting(), [])
-        self.assertEqual(project.state().checkout_paths(), [])
-        self.assertEqual([w.path for w in project.repo().worktrees() if w.path.name.startswith("veto-")], [])
-
-    def two_edited(self, staged):
-        project = self.scene()
-        project.write("a.txt", "new a\n")
-        project.write("b.txt", "new b\n")
-        if staged:
-            project.git("add", "a.txt")
-            expected = {"tree": self.tree_with(project, ["a.txt"]), "subject": "Owner's own change: a.txt",
-                        "edited": ["b.txt"]}
-        else:
-            expected = {"tree": self.tree_with(project, ["a.txt", "b.txt"]),
-                        "subject": "Owner's own change: a.txt, b.txt", "edited": []}
-        return project, expected
-
-    def tree_with(self, project, paths):
-        """The tree main would have with those files, built in a scratch index."""
-        twin = self.folder / "tree twin"
-        project.git("worktree", "add", "--quiet", "--detach", twin, "main")
-        for path in paths:
-            (twin / path).write_bytes((project.root / path).read_bytes())
-        project.git("add", "--all", cwd=twin)
-        tree = project.git("write-tree", cwd=twin)
-        project.git("worktree", "remove", "--force", twin)
-        return tree
-
-    def test_one_of_two_edited_files_with_an_item(self):
-        orca = FakeOrca(self)
-        orca.events(said("go", answers=None))
-
-        def prepare():
-            project, expected = self.two_edited(staged=True)
-            return project, (expected, [], "7:e2")
-
-        cut_everywhere(self, prepare, ["allow", "--item", "7"], self.check, at_least=4)
-
-    def test_every_edited_file_with_said(self):
-        def prepare():
-            project, expected = self.two_edited(staged=False)
-            return project, (expected, [], None)
-
-        cut_everywhere(self, prepare, ["allow", "--said", "go"], self.check, at_least=5)
-
-    def test_a_branch(self):
-        orca = FakeOrca(self)
-        orca.events(said("go", answers=None))
-
-        def prepare():
-            project = self.scene()
-            project.state().hand_in("login", project.work("login", {"c.txt": "c\n"}, "add c"))
-            expected = {"tree": project.git("rev-parse", "login^{tree}"), "subject": "add c (login)",
-                        "edited": []}
-            return project, (expected, ["login"], "7:e2")
-
-        cut_everywhere(self, prepare, ["allow", "login", "--item", "7"], self.check, at_least=5)
-
-    def test_claiming_commits_from_outside(self):
-        def prepare():
-            project = self.scene()
-            project.unguarded("commit", "--quiet", "--allow-empty", "-m", "outside")
-            project.write("a.txt", "kept out\n")
-            expected = {"tree": project.git("rev-parse", "main^{tree}"), "subject": "outside",
-                        "edited": ["a.txt"]}
-            return project, (expected, [], None)
-
-        cut_everywhere(self, prepare, ["allow", "--said", "go"], self.check, at_least=1)
 
 
 if __name__ == "__main__":
