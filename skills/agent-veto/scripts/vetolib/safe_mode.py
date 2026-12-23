@@ -6,8 +6,9 @@ refuses every move of the main branch. For the commands:
     unforeseen(error)             is this an error that leads into safe mode?
     enter(repo, command, error)   go into safe mode
     current(repo)                 are we in it, since when and why?
+    require_none(repo)            stop if we are
     message(repo, safe)           what to tell the owner, with safe from enter() or current()
-    leave(repo)                   end it, after everything has been checked
+    entry(repo, safe), leave(repo)  to record the end of it and end it, after everything has been checked
 """
 
 import contextlib
@@ -16,6 +17,7 @@ import platform
 import shlex
 import sys
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
@@ -71,6 +73,13 @@ def current(repo):
     return SafeMode(*(data[name] if isinstance(data.get(name), str) else None for name in _STORED))
 
 
+def require_none(repo):
+    """Raise Attention with the message if `repo` is in safe mode. Writes nothing."""
+    safe = current(repo)
+    if safe is not None:
+        raise Attention(message(repo, safe))
+
+
 def enter(repo, command, error):
     """Go into safe mode because `command` ("merge", "init", ...) met `error`. Returns the SafeMode.
 
@@ -82,8 +91,8 @@ def enter(repo, command, error):
     details = _details(repo, command, error, at)
     first = current(repo)
     if first is not None:
-        _write_log(repo, "\n--- again, in safe mode already ---\n" + details, first.log)
-        return first._replace(again=sentence)
+        log = _write_log(repo, "\n--- again, in safe mode already ---\n" + details, first.log)
+        return first._replace(log=log, again=sentence)
     stored = {"at": at, "command": command, "error": sentence, "log": _write_log(repo, details),
               "version": vetolib.VERSION}
     shut = True
@@ -97,19 +106,23 @@ def enter(repo, command, error):
     return SafeMode(**stored, shut=shut)
 
 
-def leave(repo):
-    """End safe mode. Call only when everything is in order, while holding State.lock().
+def entry(repo, safe):
+    """The fields of the "safe-mode" entry for log.jsonl, to which the owner's answer is added.
 
-    Returns:
-        The fields of the "safe-mode" entry for log.jsonl (since, command, error, log, version),
-        to which the caller adds the owner's answer. None if it was not in safe mode.
+    since tells one time in safe mode from another, also when the file cannot be read.
     """
-    safe = current(repo)
-    if safe is None:
-        return None
-    _path(repo).unlink()
-    return {"since": safe.at, "command": safe.command, "error": safe.error, "log": safe.log,
+    since = safe.at
+    if since is None:  # then when the file was last written
+        written = datetime.fromtimestamp(_path(repo).lstat().st_mtime, timezone.utc)
+        since = written.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return {"since": since, "command": safe.command, "error": safe.error, "log": safe.log,
             "version": safe.version}
+
+
+def leave(repo):
+    """End safe mode: delete the file. Call only when everything is in order and written down, while
+    holding State.lock()."""
+    _path(repo).unlink(missing_ok=True)
 
 
 def _sentence(command, error):
@@ -229,6 +242,7 @@ def _standing(repo):
                     "written down yet." % (base, now[:12], was[:12]))
         if was is None:
             return "%s is at %s, and %s" % (base, now[:12], record)
-        return "%s is at %s, but %s The two do not match." % (base, now[:12], record)
+        return ("%s is at %s, but %s The two do not match. veto status shows how to put that right."
+                % (base, now[:12], record))
     except Exception:  # whatever brought us here may be in the way
         return "veto could not read where %s stands." % base

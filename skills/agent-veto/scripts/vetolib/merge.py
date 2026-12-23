@@ -11,7 +11,7 @@ import subprocess
 import time
 from typing import NamedTuple
 
-from vetolib import config, door, leaks
+from vetolib import config, door, leaks, safe_mode
 from vetolib.repo import IN_TEMPORARY, Attention
 from vetolib.state import State, timestamp
 
@@ -55,6 +55,7 @@ def run(repo, args):
     try:
         with state.lock():
             while True:
+                safe_mode.require_none(repo)  # another command may have entered it while this one waited
                 door.settle(repo, state)  # before every round: main may have been moved meanwhile
                 waiting = state.waiting()
                 if not waiting:

@@ -1,19 +1,31 @@
-"""vetolib/safe_mode.py and vetolib/updates.py (handbook 4.8). Updates are asked of local repositories."""
+"""Safe mode (handbook 4.8): vetolib/safe_mode.py, vetolib/updates.py and what the commands do with them.
+
+Updates are asked of local repositories. fault.py puts errors that nobody foresaw into the real veto.
+"""
 
 import contextlib
 import errno
 import json
 import os
 import shlex
+import shutil
+import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import helpers
+import merge_helpers
 import vetolib
+from merge_helpers import good, waiting
+from stand_ins import FakeOrca, said, script, snapshot
 from vetolib import safe_mode, updates
+from vetolib import door
 from vetolib.repo import Attention, GitError, Unforeseen
+
+FAULT = Path(__file__).with_name("fault.py")
 
 FULL = OSError(errno.ENOSPC, "No space left on device")
 
@@ -166,16 +178,24 @@ class Message(Case):
 
 
 class Leaving(Case):
-    def test_it_removes_the_file_and_gives_the_entry_for_the_record(self):
+    def test_the_entry_for_the_record_and_the_end(self):
         project = self.project()
         safe = self.enter(project)
-        entry = safe_mode.leave(project.repo())
-        self.assertEqual(entry, {"since": safe.at, "command": "merge", "error": safe.error,
-                                 "log": safe.log, "version": vetolib.VERSION})
-        project.state().append("safe-mode", owner="go on", answer=None, **entry)
+        self.assertEqual(safe_mode.entry(project.repo(), safe),
+                         {"since": safe.at, "command": "merge", "error": safe.error, "log": safe.log,
+                          "version": vetolib.VERSION})
+        safe_mode.leave(project.repo())
         self.assertIsNone(safe_mode.current(project.repo()))
-        self.assertIsNone(safe_mode.leave(project.repo()))
+        safe_mode.leave(project.repo())  # gone already: nothing to do
         self.assertTrue(Path(safe.log).exists())
+
+    def test_a_file_that_cannot_be_read_is_told_apart_by_when_it_was_written(self):
+        project = self.project()
+        self.marker(project).parent.mkdir(exist_ok=True)
+        self.marker(project).write_bytes(b"")
+        os.utime(self.marker(project), (0, 0))
+        repo = project.repo()
+        self.assertEqual(safe_mode.entry(repo, safe_mode.current(repo))["since"], "1970-01-01T00:00:00.000000Z")
 
 
 class Updates(helpers.TestCase):
@@ -251,6 +271,316 @@ class Updates(helpers.TestCase):
             # Plain Git is sent to the other repository, which has no tags.
             self.assertEqual(inside.git("ls-remote", "--tags", url), "")
             self.assertIn("veto 0.2.0 is out", self.advice(url))
+
+
+class Commands(merge_helpers.ShopCase):
+    """A shop with its tests, the door locked, and the branch "login" ready to go in."""
+
+    def setUp(self):
+        super().setUp()
+        clis = self.folder / "model clis"
+        clis.mkdir()
+        for name in ("claude", "codex"):
+            script(clis / name, "exit 0\n")
+        patch = mock.patch.dict(os.environ, PATH=str(clis) + os.pathsep + os.environ["PATH"])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def scene(self):
+        project = self.shop()
+        project.work("login", good("login"))
+        return project
+
+    def veto(self, project, *args, code=0):
+        done = project.veto(*args)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stdout + done.stderr
+
+    def inject(self, project, *spoil, args, code=2):
+        done = subprocess.run([sys.executable, str(FAULT), *spoil, "--", *args], cwd=project.root, text=True,
+                              capture_output=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stdout + done.stderr
+
+    def safe(self, project):
+        return safe_mode.current(project.repo())
+
+    def enter_now(self, project):
+        return safe_mode.enter(project.repo(), "merge", fault())
+
+    def kinds(self, project):
+        return [entry["kind"] for entry in project.state().entries()]
+
+    def end(self, project, *word):
+        return self.veto(project, "init", "--yes", *(word or ("--said", "go on")))
+
+
+class Entered(Commands):
+    def check(self, project, out, main):
+        """In safe mode, told in words, main at `main`, and no traceback anywhere but in the log."""
+        for part in ("veto is in safe mode since", "Tell the owner now", "veto init --yes --said"):
+            self.assertIn(part, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("Traceback", Path(self.safe(project).log).read_text())
+        self.assertEqual(project.rev(), main)
+
+    def test_merge_before_main_moves(self):
+        for spoil in (("before", "vetolib.repo:Repo.fast_forward", "RuntimeError"),
+                      ("instead", "vetolib.repo:Repo.fast_forward", "-")):  # "success", and main stayed
+            project = self.scene()
+            base = project.rev()
+            self.check(project, self.inject(project, *spoil, args=["merge", "login"]), base)
+            self.assertEqual(waiting(project), ["login"])
+
+            # In it, nothing is even queued, and the command stops before it looks at the door.
+            project.work("search", good("search"))
+            hook = project.root / ".git/hooks/reference-transaction"
+            hook.unlink()
+            for args in (("merge", "search"), ("allow", "search", "--said", "go")):
+                self.assertIn("veto is in safe mode", self.veto(project, *args, code=2))
+            self.assertEqual((waiting(project), hook.exists()), (["login"], False))
+
+            self.assertIn("Waiting to go in (1): login", self.end(project))
+            self.assertIsNone(self.safe(project))
+            self.veto(project, "merge")
+            self.assertEqual(project.git("show", "main:login.py"), "VALUE = 1")
+
+    def test_merge_after_main_moved_and_before_it_was_written_down(self):
+        project = self.scene()
+        out = self.inject(project, "after", "vetolib.repo:Repo.fast_forward", "RuntimeError",
+                          args=["merge", "login"])
+        moved = project.rev()
+        self.check(project, out, moved)
+        self.assertEqual(project.git("show", "main:login.py"), "VALUE = 1")
+        self.assertIn("The door allowed that move", out)
+        self.assertEqual(self.kinds(project), ["init"])
+        self.end(project)
+        self.assertEqual(self.kinds(project), ["init", "in", "safe-mode"])
+        self.veto(project, "merge")
+        self.assertEqual((self.kinds(project).count("in"), waiting(project), project.rev()), (1, [], moved))
+
+    def test_allow_before_main_moves(self):
+        project = self.scene()
+        base = project.rev()
+        out = self.inject(project, "before", "vetolib.door:land", "RuntimeError",
+                          args=["allow", "login", "--said", "go"])
+        self.check(project, out, base)
+        self.end(project)
+        self.veto(project, "allow", "login", "--said", "go")
+
+    def test_init_halfway_through_the_first_installation(self):
+        project = self.project(door=False)
+        project.work("login", {"a.txt": "a\n"})
+        base = project.rev()
+        out = self.inject(project, "after", "vetolib.door:install_hook", "RuntimeError", args=["init", "--yes"])
+        self.check(project, out, base)
+        self.assertIn("lock is not fully in place", out)
+        self.assertFalse((project.root / ".shared_agent/logs").exists() and not self.safe(project).log)
+        self.end(project)
+        self.assertIsNone(self.safe(project))
+        self.assertTrue(door.probe(project.repo()))
+
+    def test_uninstall_halfway_through(self):
+        project = self.scene()
+        self.veto(project, "init", "--yes")
+        project.state().hand_in("login", project.rev("login"))
+        base = project.rev()
+        out = self.inject(project, "after", "vetolib.install:_unset_base", "RuntimeError",
+                          args=["uninstall", "--yes"])
+        self.check(project, out, base)
+        self.assertIn("Waiting to go in (1): login", self.end(project))
+        self.veto(project, "merge")
+        self.assertEqual(project.git("show", "main:login.py"), "VALUE = 1")
+
+    def test_uninstall_works_in_safe_mode_and_ends_it(self):
+        project = self.scene()
+        self.enter_now(project)
+        self.veto(project, "uninstall")
+        self.assertIsNotNone(self.safe(project))
+        self.veto(project, "uninstall", "--yes")
+        self.assertFalse((project.root / ".git/agent-veto").exists())
+
+    def test_a_merge_that_waited_for_the_lock_stops_too(self):
+        project = self.scene()
+        base = project.rev()
+        with project.state().lock():
+            process = self.start(project, "login")
+            self.queued(process)
+            self.enter_now(project)
+        _, err = self.end_of(process)
+        self.assertIn("veto is in safe mode", err)
+        self.assertEqual((project.rev(), waiting(project), self.runs()), (base, ["login"], 0))
+
+    def end_of(self, process):
+        out, err = process.communicate(timeout=merge_helpers.WAIT)
+        self.assertEqual(process.returncode, 2, out + err)
+        return out, err
+
+    def test_when_the_log_cannot_be_written_the_traceback_is_printed(self):
+        project = self.scene()
+        out = self.inject(project, "before", "vetolib.door:land", "RuntimeError",
+                          "instead", "vetolib.safe_mode:_write_log", "-",
+                          args=["allow", "login", "--said", "go"])
+        self.assertIn("Traceback", out)
+        self.assertIn("There is no log of the details", out)
+
+    def test_when_safe_mode_itself_fails_both_errors_are_printed(self):
+        for broken in ("vetolib.safe_mode:enter", "vetolib.safe_mode:message"):
+            out = self.inject(self.scene(), "before", "vetolib.door:land", "RuntimeError",
+                              "before", broken, "KeyError", args=["allow", "login", "--said", "go"])
+            self.assertIn("RuntimeError: injected at land", out)
+            self.assertIn("KeyError: 'injected at %s'" % broken.split(":")[1], out)
+
+    def test_broken_files_of_veto_itself_blame_no_change(self):
+        skill = self.folder / "broken skill"
+        shutil.copytree(helpers.SKILL, skill, ignore=shutil.ignore_patterns("__pycache__"))
+        with open(skill / "scripts/vetolib/merge.py", "a") as file:
+            file.write("(\n")
+        done = self.scene().veto("merge", "login", skill=skill)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("veto itself is broken", done.stderr)
+
+
+class NotEntered(Commands):
+    def test_ctrl_c_is_foreseen(self):
+        project = self.scene()
+        self.inject(project, "before", "vetolib.door:land", "KeyboardInterrupt",
+                    args=["allow", "login", "--said", "go"])
+        self.inject(project, "after", "vetolib.install:_record_position", "KeyboardInterrupt", args=["init", "--yes"])
+        self.assertIsNone(self.safe(project))
+
+    def test_output_that_nobody_reads(self):
+        """`veto status | head -1`: the reader is gone before veto is done."""
+        project = self.scene()
+        for args in (("status",), ("merge", "login")):
+            for both in (False, True):  # also with 2>&1
+                process = subprocess.Popen(
+                    [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), *args], cwd=project.root,
+                    text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT if both else subprocess.PIPE)
+                process.stdout.close()
+                err = "" if both else process.stderr.read()
+                self.assertIn(process.wait(), (0, 2), err)
+                if not both:
+                    process.stderr.close()
+                    self.assertNotIn("Traceback", err)
+                    self.assertNotIn("Exception ignored", err)
+                self.assertIsNone(self.safe(project))
+
+    def test_a_command_that_only_looks_writes_nothing(self):
+        project = self.scene()
+        self.veto(project, "init", "--yes")
+
+        def everything():
+            return snapshot(project.root, skip=("objects", "lock", "index"))
+
+        before = everything()
+        for where, args in (("vetolib.status:_show_main", ["status"]), ("vetolib.install:_show", ["init"]),
+                            ("vetolib.install:_removals", ["uninstall"])):
+            out = self.inject(project, "before", where, "RuntimeError", args=args)
+            self.assertIn("RuntimeError: injected", out)
+            self.assertIn("no published place", out)
+            self.assertEqual(everything(), before, args)
+        # And where veto does not even get to know the repository.
+        out = self.inject(project, "before", "vetolib.repo:Repo._check_version", "RuntimeError", args=["merge"])
+        self.assertIn("no published place", out)
+        self.assertEqual(everything(), before)
+
+
+class Ending(Commands):
+    def stays(self, project, said_why, *word):
+        out = self.veto(project, "init", "--yes", *(word or ("--said", "go on")), code=2)
+        self.assertIn("veto is still in safe mode.", out)
+        self.assertIn(said_why, out)
+        self.assertIsNotNone(self.safe(project))
+        self.assertNotIn("safe-mode", self.kinds(project))
+
+    def test_not_without_the_owners_word(self):
+        project = self.scene()
+        self.enter_now(project)
+        before = snapshot(project.root, skip=("objects",))
+        self.assertIn("veto is in safe mode since", self.veto(project, "init", "--yes", code=2))
+        self.assertIn("Without --yes nothing is done", self.veto(project, "init", "--said", "go", code=2))
+        out = self.veto(project, "init")
+        self.assertTrue(out.startswith("veto is in safe mode"), out)
+        self.assertIn("  main branch: main", out)
+        self.assertEqual(snapshot(project.root, skip=("objects",)), before)
+        self.veto(project, "init", "--yes", "--said", "a", "--item", "1", code=2)
+
+    def test_the_words_are_for_safe_mode_only(self):
+        project = self.scene()
+        before = snapshot(project.root, skip=("objects", "lock"))
+        self.assertIn("veto is not in safe mode", self.veto(project, "init", "--yes", "--said", "go", code=2))
+        self.assertEqual(snapshot(project.root, skip=("objects", "lock")), before)
+
+    def test_an_answer_works_once_for_allow_and_for_safe_mode(self):
+        FakeOrca(self).events(said("go on", answers=None))  # item n: the answer n:e2
+        project = self.scene()
+        self.veto(project, "allow", "login", "--item", "7")
+        self.enter_now(project)
+        self.stays(project, "the answer 7:e2 was already used", "--item", "7")
+        self.end(project, "--item", "8")
+        self.assertEqual(project.state().entries()[-1]["answer"], "8:e2")
+        self.assertIn("by this very answer already", self.end(project, "--item", "8"))
+        self.assertEqual(self.kinds(project).count("safe-mode"), 1)
+        project.work("search", good("search"))
+        self.assertIn("the answer 8:e2 was already used", self.veto(project, "allow", "search", "--item", "8",
+                                                                   code=2))
+        self.enter_now(project)
+        self.stays_in = self.veto(project, "init", "--yes", "--item", "8", code=2)
+        self.assertIn("the answer 8:e2 was already used", self.stays_in)
+
+    def test_what_has_to_be_in_order(self):
+        def open_door(project):
+            (self.folder / "shared hooks").mkdir(exist_ok=True)
+            project.git("config", "core.hooksPath", self.folder / "shared hooks")
+
+        def queue(project):
+            project.state().hand_in("login", project.rev("login"))
+            next((project.root / ".git/agent-veto/queue").glob("[!.]*")).write_text("{half")
+
+        for spoil, why in (
+                (open_door, "the door is not locked"),
+                (lambda p: p.write(".shared_agent/config.toml", "base = \n"), "config.toml"),
+                (lambda p: p.write(".git/agent-veto/log.jsonl", "garbage\n"), "the record in"),
+                (lambda p: p.write(".git/agent-veto/log.jsonl", '[1]\n{"kind": "init"}\n'), "the record in"),
+                (queue, "the queue in")):
+            project = self.scene()
+            self.enter_now(project)
+            spoil(project)
+            out = self.veto(project, "init", "--yes", "--said", "go on", code=2)
+            self.assertIn("veto is still in safe mode.", out)
+            self.assertIn(why, out)
+            self.assertIsNotNone(self.safe(project))
+            self.assertNotIn(b'"safe-mode"', (project.root / ".git/agent-veto/log.jsonl").read_bytes())
+
+    def test_main_moved_outside_the_door_is_moved_back_first(self):
+        project = self.scene()
+        was = project.rev()
+        project.unguarded("commit", "--quiet", "--allow-empty", "-m", "outside")
+        self.enter_now(project)
+        self.stays(project, "veto allow does not run in safe mode")
+
+        out = self.veto(project, "status", code=2)
+        self.assertTrue(out.startswith("veto is in safe mode since"), out)
+        steps = out.split("\nnext:")[1]
+        self.assertIn("Tell the owner", steps)
+        self.assertNotIn("veto merge", steps)
+        self.assertNotIn("veto allow --outside", steps)
+        commands = "\n".join(line.strip() for line in steps.splitlines() if line.strip().startswith("git "))
+        subprocess.run(["sh", "-c", commands.replace(" && \\\n", " && ")], check=True, capture_output=True)
+        self.assertEqual(project.rev(), was)
+        self.end(project)
+
+    def test_status_in_safe_mode_tells_first_and_asks_for_nothing_else(self):
+        project = self.scene()
+        project.state().hand_in("login", project.rev("login"))
+        self.enter_now(project)
+        out = self.veto(project, "status", code=2)
+        self.assertTrue(out.startswith("veto is in safe mode since"), out)
+        self.assertIn("door: locked", out)
+        self.assertIn("waiting to go in (1):", out)
+        self.assertNotIn("Run veto merge", out)
 
 
 if __name__ == "__main__":
