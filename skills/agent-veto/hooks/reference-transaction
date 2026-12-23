@@ -1,0 +1,35 @@
+#!/bin/sh
+# agent-veto: the base branch may only move to a commit that was approved on top of its current one,
+# or forward to a commit that the trusted remote already has.
+in=$(cat)
+prev="$0.before-veto"
+if [ -x "$prev" ]; then printf '%s\n' "$in" | "$prev" "$@" || exit $?; fi
+[ "$1" = prepared ] || exit 0
+BASE=$(git config --get agent-veto.base) || exit 0 # this repository does not use agent-veto
+export GIT_NO_REPLACE_OBJECTS=1 # judge the real content, not a git-replace stand-in
+common=$(git rev-parse --git-common-dir) || exit 1
+deny() { echo "agent-veto: $1" >&2; exit 1; }
+lower() { printf '%s\n' "$1" | tr 'A-Z' 'a-z'; }
+base=$(lower "refs/heads/$BASE") # MAIN and main are the same file on macOS and Windows
+while read -r old new ref; do
+  [ "$ref" = "$base" ] || continue
+  ref=refs/heads/$BASE
+  cur=$(git rev-parse -q --verify "$ref") || continue
+  [ "$cur" = "$new" ] && continue
+  case $new in
+    *[!0]*) ;;
+    *) # git gc and pack-refs drop the loose copy of a packed ref; its value does not change
+      [ ! -e "$common/packed-refs.lock" ] && grep -qx "$cur $ref" "$common/packed-refs" 2>/dev/null && continue
+      deny "refusing to delete $BASE" ;;
+  esac
+  git merge-base --is-ancestor "$cur" "$new" || deny "refusing to rewrite the history of $BASE"
+  remote=$(git config --get agent-veto.trustRemote)
+  case $remote in
+    refs/remotes/?*) git merge-base --is-ancestor "$new" "$remote" 2>/dev/null && continue ;;
+  esac
+  [ -f "$common/agent-veto/approvals/$cur-$new.json" ] ||
+    deny "no approval for $BASE (from $cur to $new). Use: veto merge, or veto allow for the owner's own change"
+done <<IN
+$(lower "$in")
+IN
+exit 0
