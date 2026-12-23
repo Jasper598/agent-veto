@@ -64,6 +64,46 @@ class BeforeAnyTest(merge_helpers.ShopCase):
         self.assertEqual((back["branch"], back["commit"], back["why"], back["detail"], back["log"]),
                          ("nothing", None, "missing", [], None))
 
+    def test_nothing_stands_in_for_a_branch_of_exactly_that_name(self):
+        project = self.shop()
+        project.work("x", good("x"))
+        project.work("x", {"more.txt": "more\n"})
+        project.git("tag", "refs/heads/tagged", "x")
+        for name in ("x~1", "tagged"):
+            with self.subTest(name=name):
+                self.refused(project, name, "no such branch")
+
+    def test_a_workspace_that_is_not_there_is_mentioned_and_does_not_stop_it(self):
+        project = self.shop()
+        project.work("away", good("away"))
+        project.git("branch", "bare", "away")  # never had a workspace
+        tree = project.worktree("away")
+        tree.rename(self.folder / "unplugged")
+        done = self.merge(project, "away")
+        self.assertIn("Warning: the workspace of away at %s is not there" % tree, done.stdout)
+        self.assertEqual(answers(done.stdout), {"away": "in"})
+        self.assertNotIn("Warning", self.merge(project, "bare").stdout)
+
+    def test_a_branch_deleted_while_it_waits_is_withdrawn(self):
+        project = self.shop()
+        tip = project.work("gone", good("gone"))
+        project.state().hand_in("gone", tip)
+        project.git("worktree", "remove", project.worktree("gone"))
+        project.git("branch", "--quiet", "-D", "gone")
+        output, detail = self.refused_without_names(project, "gone", "withdrawn, its branch was deleted")
+        self.assertEqual(detail, ["git branch gone %s" % tip])
+        back = project.state().entries()[-1]
+        self.assertEqual((back["why"], back["commit"], back["log"]), ("withdrawn", tip, None))
+        self.assertIn(detail[0], output)
+        project.git(*detail[0].split()[1:])  # and this is how it comes back
+        self.assertEqual(answers(self.merge(project, "gone").stdout), {"gone": "in"})
+
+    def refused_without_names(self, project, name, why):
+        done = self.merge(project, code=1)
+        self.assertEqual(answers(done.stdout), {name: "sent back: " + why})
+        self.assertEqual((self.runs(), waiting(project)), (0, []))
+        return done.stdout, project.state().entries()[-1]["detail"]
+
     def test_files_that_are_not_committed_are_listed(self):
         project = self.shop()
         project.git("config", "status.showUntrackedFiles", "no")

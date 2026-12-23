@@ -1,5 +1,6 @@
 """`veto merge`: what goes into the main branch, how many test runs it takes, and what gets printed."""
 
+import json
 import os
 import shlex
 import subprocess
@@ -166,6 +167,37 @@ class Testing(merge_helpers.ShopCase):
         self.assertEqual(self.runs(), 0, "setup is only for the tests")
         self.assertIs(project.state().entries()[-1]["tested"], False)
         self.assertEqual(self.merge(project, "a").stdout, "a: in, not tested\n")
+
+    def changed_during_the_first_round(self, text):
+        """A project with `a`, `bad` and `b`; while `a` and `bad` are tested the settings become `text`."""
+        new = self.folder / "new settings"
+        swap = "if [ -f %s ]; then mv %s {config}; fi" % ((shlex.quote(str(new)),) * 2)
+        project = self.shop()
+        config = project.root / ".shared_agent" / "config.toml"
+        old = config.read_text().replace("setup = [", "setup = [%s, " % json.dumps(
+            swap.format(config=shlex.quote(str(config)))))
+        config.write_text(old)
+        new.write_text(text(old))
+        project.work("a", good("a"))
+        project.work("bad", BROKEN)
+        project.work("b", good("b"))
+        return project
+
+    def test_the_settings_are_read_again_before_every_round(self):
+        stricter = json.dumps([merge_helpers.CHECKS, "test ! -f b.py"])
+        project = self.changed_during_the_first_round(
+            lambda old: old.replace("test = %s" % json.dumps([merge_helpers.CHECKS]), "test = " + stricter))
+        done = self.merge(project, "a", "bad", "b", code=1)
+        self.assertEqual(answers(done.stdout), {"a": "in", "bad": "sent back: tests failed",
+                                                "b": "sent back: tests failed"})
+
+    def test_settings_that_cannot_be_read_stop_before_the_next_round(self):
+        project = self.changed_during_the_first_round(lambda old: old + "half a li\n")
+        done = self.merge(project, "a", "bad", "b", code=2)
+        self.assertIn(".shared_agent/config.toml cannot be read", done.stderr)
+        self.assertEqual(answers(done.stdout), {"a": "in", "bad": "sent back: tests failed",
+                                                "b": "still waiting in the queue"})
+        self.assertEqual(waiting(project), ["b"])
 
     def test_every_setup_then_every_test_command_until_one_fails(self):
         order = shlex.quote(str(self.folder / "order"))
