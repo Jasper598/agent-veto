@@ -11,7 +11,7 @@ from vetolib.state import State
 def run(repo, args):
     state = State(repo)
     allowed = config.load(repo).secrets_ok
-    with state.lock():
+    with state.lock(), safe_mode.shut_on_fault(repo, "allow"):
         safe_mode.require_none(repo)  # another command may have entered it while this one waited
         healed = outside = None
         try:
@@ -47,7 +47,8 @@ def _report_cut(repo, state, healed):
     """
     main = healed["main"]
     for entry in state.waiting():  # the drafts that came in with it must not be merged again
-        if entry["branch"] in healed["branches"] and repo.is_ancestor(entry["commit"], main):
+        if entry["branch"] in healed["branches"] and repo.rev(entry["commit"]) and repo.is_ancestor(
+                entry["commit"], main):
             state.drop(entry)
     previous = [entry["main"] for entry in state.entries() if entry.get("kind") in ("init", "in")][-2]
     print("The last move of %s had been cut off before it was written down. It is recorded now; this came "
@@ -241,7 +242,8 @@ def _branch(repo, state, branch, answer, allowed):
     base = repo.branch_tip(repo.base)
     if repo.is_ancestor(tip, base):
         for entry in queued:
-            if repo.is_ancestor(entry["commit"], base):  # the last run was cut off before this
+            # The first: the last run was cut off before this. A commit that is gone is left to veto merge.
+            if repo.rev(entry["commit"]) and repo.is_ancestor(entry["commit"], base):
                 state.drop(entry)
         print("%s is already in %s." % (branch, repo.base))
         return 0

@@ -24,11 +24,13 @@ class Outside(Attention):
         commits: (id, title) of the commits on it now that were not on `was`, oldest first.
         forward: True if it only moved ahead. This is the one case the owner can claim with
             `veto allow`; anything else has to be put back.
+        facts: the message without asking for anything, for when veto allow cannot be run.
     """
 
-    def __init__(self, message, was, now, commits=(), forward=False):
+    def __init__(self, message, was, now, commits=(), forward=False, facts=None):
         super().__init__(message)
         self.was, self.now, self.commits, self.forward = was, now, list(commits), forward
+        self.facts = facts or message
 
 
 def hook_places(repo):
@@ -248,10 +250,10 @@ def settle(repo, state):
             return state.append("in", main=now, branches=[], tested=False, owner=None, answer=None,
                                 outside=True, healed=True)
         commits = _listing(repo, was, now)
+        facts = "%s moved outside the door, from %s to %s:%s" % (base, was, now, _lines(commits))
         raise Outside(
-            "%s moved outside the door, from %s to %s:%s\nAsk the owner: claim these commits with "
-            "veto allow --outside, or move %s back to %s." % (base, was, now, _lines(commits), base, was),
-            was, now, commits, forward=True)
+            "%s\nAsk the owner: claim these commits with veto allow --outside, or move %s back to %s."
+            % (facts, base, was), was, now, commits, forward=True, facts=facts)
     commits = _listing(repo, was, now) if known else []
     lost = _listing(repo, now, was) if known else []
     raise Outside(

@@ -192,6 +192,27 @@ class State:
                 newest[entry["branch"]] = entry
         return sorted(newest.values(), key=lambda entry: (entry["at"], entry["branch"]))
 
+    def still_waiting(self):
+        """Who still waits to go in, for everything that says so.
+
+        Returns:
+            (waiting, gone): the drafts from waiting() that are not yet judged, and those among them
+            whose commit is not in the repository any more, which counts as withdrawn.
+        """
+        record = self.entries()
+        main = next((e["main"] for e in reversed(record) if e.get("kind") in ("init", "in")), None)
+        answered = {(e["branch"], e["commit"]): e["at"] for e in record if e.get("kind") == "back"}
+        waiting, gone = [], []
+        for entry in self.waiting():
+            if answered.get((entry["branch"], entry["commit"]), "") > entry["at"]:
+                continue  # sent back since it was handed in
+            if self.repo.rev(entry["commit"]) is None:
+                gone.append(entry)
+            elif main is None or self.repo.git("merge-base", "--is-ancestor", entry["commit"], main,
+                                               ok=False).returncode:
+                waiting.append(entry)
+        return waiting, gone
+
     def drop(self, entry):
         """Take `entry` (from waiting()) and older drafts of its branch out of the queue.
 

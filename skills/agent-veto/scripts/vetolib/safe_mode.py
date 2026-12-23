@@ -5,6 +5,7 @@ refuses every move of the main branch. For the commands:
 
     unforeseen(error)             is this an error that leads into safe mode?
     enter(repo, command, error)   go into safe mode
+    shut_on_fault(repo, command)  around the work done under State.lock(): shut the door before letting go
     current(repo)                 are we in it, since when and why?
     require_none(repo)            stop if we are
     message(repo, safe)           what to tell the owner, with safe from enter() or current()
@@ -80,30 +81,69 @@ def require_none(repo):
         raise Attention(message(repo, safe))
 
 
-def enter(repo, command, error):
-    """Go into safe mode because `command` ("merge", "init", ...) met `error`. Returns the SafeMode.
+@contextlib.contextmanager
+def shut_on_fault(repo, command):
+    """For the work done under State.lock(): an error that was not foreseen shuts the door before the
+    lock is released, so that whoever waits for it finds it shut. enter() does the rest."""
+    try:
+        yield
+    except BaseException as error:
+        if unforeseen(error):
+            with contextlib.suppress(Exception):  # enter() tries again and says what went wrong
+                _shut(repo, command, error)
+        raise
 
-    The details go to a log file. In safe mode already, the first reason stays and the details are
-    added to its log. A disk that is full or cannot be written does not make this raise.
+
+def _shut(repo, command, error):
+    """Write safe-mode.json: from here on the door is shut. Returns the SafeMode, which has no log yet.
+
+    Asked again about the same error, it returns what it returned before.
     """
-    at = timestamp()
+    done = getattr(error, "veto_shut", None)
+    if done is not None:
+        return done
     sentence = _sentence(command, error)
-    details = _details(repo, command, error, at)
     first = current(repo)
     if first is not None:
-        log = _write_log(repo, "\n--- again, in safe mode already ---\n" + details, first.log)
-        return first._replace(log=log, again=sentence)
-    stored = {"at": at, "command": command, "error": sentence, "log": _write_log(repo, details),
-              "version": vetolib.VERSION}
-    shut = True
+        safe = first._replace(again=sentence)
+    else:
+        stored = {"at": timestamp(), "command": command, "error": sentence, "log": None,
+                  "version": vetolib.VERSION}
+        safe = SafeMode(**stored, shut=_store(repo, stored))
+    with contextlib.suppress(AttributeError):
+        error.veto_shut = safe
+    return safe
+
+
+def _store(repo, stored):
+    """Write safe-mode.json. False if nothing shuts the door."""
     try:
         replace_file(_path(repo), json.dumps(stored).encode() + b"\n", 0o600)
     except OSError:
         try:
             _path(repo).touch()  # an empty file shuts the door too, and needs no room on a full disk
         except OSError:
-            shut = False
-    return SafeMode(**stored, shut=shut)
+            return False
+    return True
+
+
+def enter(repo, command, error):
+    """Go into safe mode because `command` ("merge", "init", ...) met `error`. Returns the SafeMode.
+
+    The door is shut first; then the details go to a log file and safe-mode.json is told where. In
+    safe mode already, the first reason stays and the details are added to its log. A disk that is
+    full or cannot be written does not make this raise.
+    """
+    safe = _shut(repo, command, error)
+    details = _details(repo, command, error, timestamp() if safe.again else safe.at)
+    if safe.again:
+        return safe._replace(log=_write_log(repo, "\n--- again, in safe mode already ---\n" + details, safe.log))
+    log = _write_log(repo, details)
+    shut = safe.shut
+    if log and _path(repo).exists():
+        stored = {name: getattr(safe, name) for name in _STORED}
+        shut = _store(repo, {**stored, "log": log}) or shut  # if it cannot be noted, the door is shut all the same
+    return safe._replace(log=log, shut=shut)
 
 
 def entry(repo, safe):
@@ -194,7 +234,7 @@ def message(repo, safe):
         happened += " There is no log of the details."
     return "\n\n".join((
         happened,
-        "%s %s" % (_door_now(repo, safe), _standing(repo)),
+        "%s %s" % (door_now(repo, safe), _standing(repo)),
         updates.advice(),
         "Tell the owner now, in plain words: what happened, where the project stands and whether there "
         "is an update.",
@@ -205,7 +245,16 @@ def message(repo, safe):
         "agent-veto.base"))
 
 
-def _door_now(repo, safe):
+def door_now(repo, safe):
+    """One or two sentences about the door, saying no more than was looked at."""
+    said = _lock_now(repo, safe)
+    if safe.command == "uninstall" or (safe.again or "").startswith("veto uninstall "):
+        said += (" Uninstalling stopped halfway, so the door may be gone already. veto uninstall --yes finishes "
+                 "it; veto init --yes with the owner's words puts the door back.")
+    return said
+
+
+def _lock_now(repo, safe):
     if not safe.shut:
         return ("The door is NOT shut, because %s could not be written. Let nothing into the main branch "
                 "until the owner has decided what to do." % _path(repo))
