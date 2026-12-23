@@ -366,6 +366,18 @@ class Land(helpers.TestCase):
         self.assertIn(self.new, str(caught.exception))
         self.assertEqual((self.project_.rev(), self.state.entries()[-1]["kind"]), (self.was, "init"))
 
+    def test_a_move_that_was_made_and_then_overtaken_is_recorded(self):
+        def move(old, new):
+            self.repo.fast_forward(old, new)
+            self.project_.unguarded("commit", "--quiet", "--allow-empty", "-m", "slipped in")
+
+        entry = door.land(self.repo, self.state, self.was, self.new, ["login"], True, move=move)
+        self.assertEqual((entry["kind"], entry["main"], self.state.entries()[-1]), ("in", self.new, entry))
+        with self.assertRaises(door.Outside) as caught:
+            door.settle(self.repo, self.state)
+        self.assertEqual((caught.exception.was, [title for _, title in caught.exception.commits]),
+                         (self.new, ["slipped in"]))
+
     def test_another_way_to_move(self):
         def move(old, new):
             self.repo.git("update-ref", "refs/heads/main", new, old)
