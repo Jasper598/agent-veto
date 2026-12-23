@@ -4,10 +4,11 @@ It moves nothing and runs no tests. It writes only what every command writes: a 
 the record of a move that a power cut left unrecorded.
 """
 
+import os
 import shlex
 import sys
 
-from vetolib import door, install
+from vetolib import config, door, install
 from vetolib.merge import REASONS
 from vetolib.repo import Attention
 from vetolib.state import State
@@ -31,6 +32,10 @@ def run(repo, args):
                 print("door: " + fault)
             else:
                 print("door: locked")
+        bad_settings = _settings(repo)
+        if bad_settings:
+            wrong.append("the settings cannot be used")
+            print("settings: " + bad_settings)
         outside = None
         if alone:  # otherwise a move that is under way looks like one from outside
             try:
@@ -50,7 +55,10 @@ def run(repo, args):
         _show_main(repo, record)
         _show_waiting(repo, waiting)
         _show_back(back)
-        _show_next(repo, alone, fault, outside, waiting, back)
+        # While another command runs, what it is moving would look like a leftover.
+        left = repo.left_by_merge(repo.home()) if alone else None
+        _show_left(repo, left)
+        _show_next(repo, alone, fault, bad_settings, outside, left, waiting, back)
     if wrong:
         sys.stdout.flush()
         raise Attention("%s. See above for what to do." % " and ".join(wrong))
@@ -63,7 +71,16 @@ def _symbolic(repo):
 
 def _ordinary(repo):
     """True if the main branch is there and is not a symbolic ref."""
-    return repo.rev("refs/heads/" + repo.base) is not None and not _symbolic(repo)
+    return repo.branch_tip(repo.base) is not None and not _symbolic(repo)
+
+
+def _settings(repo):
+    """Why the settings cannot be used, or None."""
+    try:
+        config.load(repo)
+    except Attention as bad:
+        return str(bad)
+    return None
 
 
 def _door(repo, state):
@@ -96,22 +113,28 @@ def _waiting(repo, state, record, main):
             and answered.get((entry["branch"], entry["commit"]), "") <= entry["at"]]
 
 
+def _may_hold_uncommitted(repo, branch):
+    """True if a workspace of `branch` has files that are not committed, or is not there to be asked."""
+    return any(not worktree.exists or repo.git("--no-optional-locks", "status", "--porcelain",
+                                               "--untracked-files=normal", cwd=worktree.path)
+               for worktree in repo.worktrees() if worktree.branch == branch)
+
+
 def _sent_back(repo, record, main, waiting):
     """[(its "back" entry, the branch's commit now)] for every branch whose last refusal still stands."""
     last = {e["branch"]: (number, e) for number, e in enumerate(record) if e["kind"] == "back"}
     found = []
     for branch, (number, back) in sorted(last.items(), key=lambda item: item[1][0]):
-        if any(e["kind"] == "in" and branch in e["branches"] for e in record[number:]):
+        if back["why"] == "withdrawn" or any(e["kind"] == "in" and branch in e["branches"] for e in record[number:]):
             continue
-        tip = repo.rev("refs/heads/" + branch)
+        tip = repo.branch_tip(branch)
         if tip is None:
             continue
         if any(entry["branch"] == branch and entry["at"] > back["at"] for entry in waiting):
             continue  # a newer draft is in the queue
-        commit = back["commit"]
-        # It may have come in as part of something else. A writer that committed nothing was in main
-        # before it was sent back, so that does not count.
-        if commit and _has(repo, main, commit) and not _has(repo, _recorded(record[:number]), commit):
+        # What the branch holds now is in main, perhaps as part of another. Files that were missed
+        # are not: only the workspace can tell about those.
+        if _has(repo, main, tip) and not (back["why"] == "uncommitted" and _may_hold_uncommitted(repo, branch)):
             continue
         found.append((back, tip))
     return found
@@ -130,7 +153,7 @@ def _title(repo, commit):
 
 
 def _show_main(repo, record):
-    now = repo.rev("refs/heads/" + repo.base)
+    now = repo.branch_tip(repo.base)
     print("\nmain: %s is gone" % repo.base if now is None else
           "\nmain: %s is at %s%s" % (repo.base, now[:12], _title(repo, now)))
     last = next((e for e in reversed(record) if e["kind"] == "in"), None)
@@ -156,6 +179,8 @@ def _show_waiting(repo, waiting):
     for entry in waiting:
         print("  %s at %s%s, handed in %s" % (entry["branch"], entry["commit"][:12],
                                              _title(repo, entry["commit"]), _when(entry["at"])))
+        if repo.branch_tip(entry["branch"]) is None:
+            print("    its branch is deleted: that withdraws it, and the next veto merge takes it off the queue")
 
 
 def _show_back(sent_back):
@@ -174,38 +199,94 @@ def _show_back(sent_back):
             print("    The branch has changed since (now at %s) and has not been handed in again." % tip[:12])
 
 
+def _show_left(repo, left):
+    if left:
+        print("\nThe checkout of %s at %s holds the files of %s (at %s), which is not in %s: most likely a git "
+              "merge that the door refused left them there." % (repo.base, repo.home(), left[0], left[1][:12],
+                                                               repo.base))
+
+
+def _git_in(folder):
+    return "git -C " + shlex.quote(str(folder))
+
+
 def _move_back(repo, outside):
-    """What the owner runs to undo a change from outside. The hook would refuse plain Git."""
-    git = "git -c core.hooksPath=/dev/null"
+    """The commands that undo a change from outside; the hook would refuse plain Git.
+
+    They are chained, so that what one of them cannot do stops the rest: nothing is moved unless the
+    commits are saved, nothing of the owner's is written over, and main is only moved from the commit
+    the owner was told about.
+    """
+    move = "git -c core.hooksPath=/dev/null -C %s update-ref" % shlex.quote(str(repo.root))
     ref = "refs/heads/" + repo.base
-    lines = []
-    if outside.now is not None and outside.commits:
-        lines.append("git branch outside-the-door-%s %s" % (outside.now[:12], outside.now))
+    if not _ordinary(repo):
+        return ["%s --no-deref %s %s" % (move, ref, outside.was)]
+    commands = []
+    saved = "outside-the-door-" + outside.now[:12]
+    kept = repo.branch_tip(saved)
+    if kept is None or not repo.is_ancestor(outside.now, kept):  # not there yet, from an earlier try
+        commands.append("%s branch %s %s" % (_git_in(repo.root), saved, outside.now))
     home = repo.home()
-    if _ordinary(repo) and home is not None and (home / ".git").exists():
-        # Keeps what the owner has not committed, or refuses.
-        lines.append("%s -C %s reset --keep %s" % (git, shlex.quote(str(home)), outside.was))
-    else:
-        lines.append("%s -C %s update-ref --no-deref %s %s" % (git, shlex.quote(str(repo.root)), ref, outside.was))
-    return lines
+    if home is not None:
+        # Keeps what is staged or edited, or refuses; and it touches no other branch.
+        commands.append("%s read-tree -m -u %s %s" % (_git_in(home), outside.now, outside.was))
+    commands.append("%s %s %s %s" % (move, ref, outside.was, outside.now))
+    return commands
 
 
-def _show_next(repo, alone, fault, outside, waiting, sent_back):
+def _in_the_way(repo, outside):
+    """Files in the checkout of main where moving back puts files again.
+
+    Git stops for most of them, but writes over an ignored one without a word.
+    """
+    home = repo.home()
+    if not _ordinary(repo) or home is None or not (home / ".git").exists():
+        return []
+    gone = repo.git("diff-tree", "-r", "--no-renames", "--diff-filter=D", "--name-only", "-z", outside.was,
+                    outside.now, ok=False).stdout
+    tracked = set(repo.git("ls-tree", "-r", "--name-only", "-z", outside.now).split("\0"))
+    found = []
+    for name in filter(None, gone.split("\0")):
+        parts = name.split("/")
+        for length in range(1, len(parts) + 1):  # a file where one of its folders was is in the way too
+            path = "/".join(parts[:length])
+            there = home / path
+            if os.path.lexists(there) and path not in tracked \
+                    and (length == len(parts) or there.is_symlink() or not there.is_dir()):
+                found.append(path)
+                break
+    return sorted(set(found))
+
+
+def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_back):
     steps = []
     if not alone:
         steps.append("Wait for the running command to finish, then run veto status again.")
     if fault:
         steps.append("Lock the door before anything else: do what is said under door above, then run veto "
                      "status again.")
+    if bad_settings:
+        steps.append("Correct %s as said under settings; veto merge and veto allow stop until then."
+                     % config.PATH)
     if outside:
         if outside.forward:
-            ask = ("Ask the owner about the commits listed above; nothing else can go in before that. If "
-                   "they are the owner's and stay: veto allow --said '<the owner's exact words>' (or --item "
-                   "<n>), without a branch. If not, the owner moves %s back, or tells you to:" % repo.base)
+            ask = ("Ask the owner about the commits listed above, on their own and before anything else goes "
+                   "in. If they are the owner's and stay: veto allow --outside --said '<the owner's exact "
+                   "words>' (or --item <n>). If not, the owner moves %s back, or tells you to:" % repo.base)
         else:
             ask = ("Tell the owner what is said above; nothing can go in before %s is back where it stood. "
                    "The owner does that, or tells you to:" % repo.base)
-        steps.append(ask + "".join("\n      " + line for line in _move_back(repo, outside)))
+        ask += (" Their yes may come much later: after it, run veto status again and run what it prints then, "
+                "never older commands.")
+        files = _in_the_way(repo, outside)
+        if files:
+            ask += ("\n    First ask the owner to move these aside; moving back puts files there again, and "
+                    "Git writes over an ignored one without a word:" + "".join("\n      " + name for name in files))
+        steps.append(ask + "\n      " + " && \\\n      ".join(_move_back(repo, outside)))
+    if left:
+        steps.append("Before anything else goes in, above all before any veto allow, clear what the refused "
+                     "git merge left. It keeps what the owner has not committed, or refuses:\n      "
+                     "%s read-tree -m -u %s %s" % (_git_in(repo.home()), left[1], repo.branch_tip(repo.base)))
     for back, tip in sent_back:
         branch = back["branch"]
         if tip != back["commit"]:

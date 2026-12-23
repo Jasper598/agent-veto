@@ -112,20 +112,16 @@ class Story(helpers.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(project.rev(), start)
         self.assertTrue((project.root / "banner.txt").exists())
-        old, new = re.search(r"from (\w{40,}) to (\w{40,})", refused.stderr).groups()
 
-        # The writer goes on. The leftover is now in the way, and veto says how to clear it.
-        project.work("banner", {"banner.txt": "big sale\n"})
-        out = self.veto(project, "merge", "banner", code=2)
-        self.assertIn("git merge --abort", out)
-        self.assertIn("git read-tree -m -u <to> <from>", out)
-        self.assertIn("<from> is where main stands, %s" % start, out)
-
-        abort = project.git("merge", "--abort", check=False)  # a fast-forward leaves no merge to abort
-        self.assertNotEqual(abort.returncode, 0)
-        project.git("read-tree", "-m", "-u", new, old)
+        # veto status recognises the leftover and prints what clears it.
+        out = self.status(project)
+        self.assertIn("holds the files of banner", out)
+        command = re.search(r"(?m)^      (git -C .* read-tree -m -u \w+ \w+)$", out)[1]
+        cleared = subprocess.run(command, shell=True, cwd=self.folder, text=True, capture_output=True)
+        self.assertEqual(cleared.returncode, 0, cleared.stderr)
         self.assertFalse((project.root / "banner.txt").exists())
         self.assertEqual((project.root / "settings.txt").read_text(), "colour = blue\n")
+        project.work("banner", {"banner.txt": "big sale\n"})  # its writer went on
         self.assertEqual(answers(self.veto(project, "merge", "banner")), {"banner": "in"})
         self.assertEqual((project.root / "banner.txt").read_text(), "big sale\n")
         self.assertEqual((project.root / "settings.txt").read_text(), "colour = blue\n")
