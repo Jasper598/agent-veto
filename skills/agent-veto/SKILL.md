@@ -96,8 +96,8 @@ There is no command for this yet.
 | veto is not installed | Set up the repository |
 | the door is not locked | Run `veto init --yes`. If it says the owner has to copy the hook, ask them. Merge nothing until it says `door: locked` |
 | the hook was missing and has been written again | Tell the owner: something had removed or changed it |
-| main moved outside the door | Ask the owner about the listed commits, on their own. Theirs to keep: `veto allow --outside`. Otherwise the owner moves main back, or tells you to run the printed commands |
-| main was rewound, rewritten, became a symbolic ref or is gone | Tell the owner. They put it back, or tell you to run the printed commands |
+| main moved outside the door | Ask the owner about the listed commits, on their own. Theirs to keep: `veto allow --outside`. Otherwise the owner moves main back, or tells you to run the printed commands: run `veto status` again after that yes |
+| main was rewound, rewritten, became a symbolic ref or is gone | Tell the owner. They put it back, or tell you to run the printed commands: run `veto status` again after that yes |
 | waiting to go in | `veto merge` |
 | the settings cannot be used | Correct `.shared_agent/config.toml` as the message says |
 | the checkout of main holds the files of a refused `git merge` | Run the printed command, before any `veto allow` |
@@ -115,7 +115,7 @@ To reach the writer of a branch that was sent back, use its old chat; the plan n
 
 ## Rules
 
-- Do not move the main branch with Git, and do not touch `.git/agent-veto`. The one exception: the commands that `veto status` prints to move main back, once the owner tells you to run them.
+- Do not move the main branch with Git, and do not touch `.git/agent-veto`. The one exception: the commands that `veto status` prints to move main back, once the owner tells you to run them: run `veto status` again then, and use what it prints.
 - If somebody ran `git merge` or `git pull` on main and the door refused it, the files it brought are already in the folder. Run `veto status` first: if it recognises them, run the command it prints. If it does not, run in that checkout `git merge --abort`, or, when Git says there is no merge to abort, `git read-tree -m -u <to> <from>` with exactly the two commits the door printed then. If you do not have those, leave everything as it is and ask the owner; do not guess. Both commands leave the owner's own changes alone; `git reset --hard` would delete them. Do this before any `veto allow`, or untested files pass for the owner's. (A refused `git commit` is different: those files are the writer's or owner's own. Leave them.)
 - `veto allow` is for the owner's own words only. Tell them exactly what it would let in and ask; never decide it yourself. One answer covers one thing: one branch, their own edits, or, with `--outside`, commits that came in from outside. Ask about each on its own.
 - The full tests run once for each batch, inside `veto merge`, and once before a release. Do not run them in between. Test more only where something failed or where you can name the risk.

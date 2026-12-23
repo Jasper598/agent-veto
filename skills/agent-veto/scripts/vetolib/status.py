@@ -276,6 +276,8 @@ def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_ba
         else:
             ask = ("Tell the owner what is said above; nothing can go in before %s is back where it stood. "
                    "The owner does that, or tells you to:" % repo.base)
+        ask += (" Their yes may come much later: after it, run veto status again and run what it prints then, "
+                "never older commands.")
         files = _in_the_way(repo, outside)
         if files:
             ask += ("\n    First ask the owner to move these aside; moving back puts files there again, and "

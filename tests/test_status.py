@@ -195,6 +195,8 @@ class TheDoor(Status):
         return subprocess.run(command, shell=True, cwd=self.folder, text=True, capture_output=True)
 
     def moved_back(self, project, out):
+        # The yes may come much later: the commands to run are the ones printed then.
+        self.assertIn("run veto status again and run what it prints then", out)
         done = self.run_as_printed(self.commands(out))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("door: locked", self.status(project))
