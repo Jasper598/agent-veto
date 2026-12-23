@@ -1,8 +1,6 @@
 """veto uninstall: everything back byte for byte, and nothing of the owner's removed."""
 
-import os
 import shutil
-import stat
 import unittest
 
 from install_scene import EARLIER, Installing
@@ -90,16 +88,44 @@ class Uninstall(Installing):
     def test_a_door_locked_by_hand_is_taken_over_and_removed(self):
         project = self.scene()
         before = self.owned(project)
-        hooks = project.root / ".git/hooks"
-        script(hooks / "reference-transaction.before-veto", EARLIER)
-        earlier = (hooks / "reference-transaction.before-veto").read_bytes()
         project.lock_door()
         self.init(project)
         self.uninstall(project)
-        self.assertEqual((hooks / "reference-transaction").read_bytes(), earlier)
-        self.assertTrue(os.stat(hooks / "reference-transaction").st_mode & stat.S_IXUSR)
-        (hooks / "reference-transaction").unlink()
         self.assertEqual(self.owned(project), before)
+
+    def test_a_file_that_veto_did_not_save_is_not_put_back_as_the_hook(self):
+        project = self.scene()
+        project.lock_door()
+        stray = project.root / ".git/hooks/reference-transaction.before-veto"
+        script(stray, EARLIER)
+        out = self.uninstall(project)
+        self.assertIn("veto did not save it", out)
+        self.assertFalse(stray.with_name("reference-transaction").exists())
+        self.assertTrue(stray.exists())
+
+    def test_a_setting_that_cannot_be_removed_is_said_and_the_record_kept(self):
+        project = self.scene()
+        project.git("config", "agent-veto.trustRemote", "refs/remotes/origin/main")
+        self.init(project)
+        busy = project.root / ".git/config.lock"
+        busy.write_bytes(b"")
+        done = project.veto("uninstall", "--yes")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("agent-veto.base could not be removed", done.stderr)
+        self.assertEqual(project.git("config", "agent-veto.base"), "main")
+        self.assertTrue((project.root / ".git/agent-veto/installed.json").exists())
+        busy.unlink()
+        self.uninstall(project)
+        self.assertFalse((project.root / ".git/agent-veto").exists())
+
+    def test_commits_that_did_not_come_through_the_door_are_named(self):
+        project = self.scene()
+        self.init(project)
+        project.unguarded("commit", "--quiet", "--allow-empty", "-m", "slipped in")
+        for args in ((), ("--yes",)):
+            out = self.uninstall(project, args=args)
+            self.assertRegex(out, "did not go through the door.*\n  \\w+ slipped in")
+        self.assertFalse((project.root / ".git/agent-veto").exists())
 
     def test_a_repository_without_veto_says_so_and_stays_as_it_is(self):
         project = self.scene()

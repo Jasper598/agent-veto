@@ -1,5 +1,6 @@
 """veto allow (handbook 4.2): let in one thing on the owner's word, without a test run."""
 
+import shlex
 import sys
 
 from vetolib import config, door, leaks, owner
@@ -11,15 +12,56 @@ def run(repo, args):
     state = State(repo)
     allowed = config.load(repo).secrets_ok
     with state.lock():
+        healed = outside = None
+        try:
+            healed = door.settle(repo, state)
+        except door.Outside as moved:
+            outside = moved
+        # What the trusted remote has was not a command of ours that a cut stopped.
+        if healed and not (healed["outside"] and healed["owner"] is None):
+            return _report_cut(repo, state, healed)
         answer = owner.read(args, repo.root)
         owner.show(answer)
-        try:
-            door.settle(repo, state)
-        except door.Outside as outside:
-            return _claim(repo, state, args.branch, answer, outside, allowed)
+        if args.outside and args.branch is not None:
+            raise Attention("--outside claims commits that are on %s already: leave out the branch." % repo.base)
+        if outside:
+            return _claim(repo, state, args, answer, outside, allowed)
+        if args.outside:
+            return _nothing_outside(repo, state, answer)
         if args.branch is None:
             return _own_work(repo, state, answer, allowed)
         return _branch(repo, state, args.branch, answer, allowed)
+
+
+def _print_commits(repo, old, new):
+    for line in repo.git("log", "--reverse", "--no-show-signature", "--format=%h %s",
+                         "%s..%s" % (old, new)).split("\n"):
+        print("  " + line)
+
+
+def _report_cut(repo, state, healed):
+    """The last move was cut off before its record was written: say what came in, and do no more.
+
+    The answer passed to this run is not even read: it may be about something else.
+    """
+    main = healed["main"]
+    for entry in state.waiting():  # the drafts that came in with it must not be merged again
+        if entry["branch"] in healed["branches"] and repo.is_ancestor(entry["commit"], main):
+            state.drop(entry)
+    previous = [entry["main"] for entry in state.entries() if entry.get("kind") in ("init", "in")][-2]
+    print("The last move of %s had been cut off before it was written down. It is recorded now; this came "
+          "in:" % repo.base)
+    _print_commits(repo, previous, main)
+    if healed["branches"]:
+        print("Branches: %s" % ", ".join(healed["branches"]))
+    if healed["owner"] is not None:
+        print("On the owner's word: %s" % healed["owner"])
+    home = repo.home()
+    if home is not None and (home / ".git").exists():
+        _left_outside(repo, home)
+    print("Nothing else was done, and no answer was used. For anything that is still to go in (newer work, "
+          "other files, another branch), ask the owner again.")
+    return 0
 
 
 def _warn_about_secrets(repo, old, new, allowed):
@@ -38,19 +80,18 @@ def _land(repo, state, old, new, branches, answer, **options):
         raise Attention("%s was not moved:\n%s\nSee to what is named there, then run the same command again."
                         % (repo.base, refused)) from None
     print("Let in on the owner's word, without a test run:")
-    for line in repo.git("log", "--reverse", "--no-show-signature", "--format=%h %s",
-                         "%s..%s" % (old, new)).split("\n"):
-        print("  " + line)
+    _print_commits(repo, old, new)
 
 
-def _claim(repo, state, branch, answer, outside, allowed):
+def _claim(repo, state, args, answer, outside, allowed):
     """Commits that are on the base branch already, without having come through the door."""
     if not outside.forward:
         raise outside
-    if branch is not None:
-        raise Attention("%s\nThese commits need the owner's word on their own, before anything else: ask "
-                        "about them first, run veto allow without a branch, and then ask about %s."
-                        % (outside, branch))
+    if not args.outside:
+        raise Attention("%s\nThese commits need the owner's word on their own, before anything else: show "
+                        "them to the owner and ask about them and nothing else. If the owner says they are "
+                        "theirs, run veto allow --outside with that answer (--item or --said), without a "
+                        "branch. The answer passed now was not used." % outside)
     owner.require_unused(state, answer)
     _warn_about_secrets(repo, outside.was, outside.now, allowed)
     _land(repo, state, outside.was, outside.now, [], answer, outside=True, move=lambda old, new: None)
@@ -58,16 +99,27 @@ def _claim(repo, state, branch, answer, outside, allowed):
     return 0
 
 
-def _just_let_in(state, answer):
+def _just_let_in(state, answer, claimed=False):
     """The last thing that came in, if it was the owner's own work and came by this very answer.
 
-    That is how a command that was cut off after moving the branch finds its work done. Without an
-    id, the same words are all there is to go by.
+    That is how a command that was run again finds its work done. Without an id, the same words are
+    all there is to go by. With `claimed`, only commits claimed from outside the door count.
     """
     last = next((e for e in reversed(state.entries()) if e.get("kind") == "in"), None)
-    if last and last["branches"] == [] and last["answer"] == answer.id and last["owner"] == answer.words:
+    if (last and last["branches"] == [] and last["answer"] == answer.id and last["owner"] == answer.words
+            and (last["outside"] or not claimed)):
         return last
     return None
+
+
+def _nothing_outside(repo, state, answer):
+    """--outside, and every commit on the base branch came through the door."""
+    done = _just_let_in(state, answer, claimed=True)
+    if done:
+        print("Already claimed: %s is at %s by this very answer." % (repo.base, done["main"][:12]))
+        return 0
+    raise Attention("there are no commits from outside the door on %s: nothing to claim, and the answer was "
+                    "not used. Leave out --outside to let in something else." % repo.base)
 
 
 def _changed(repo, home):
@@ -78,12 +130,30 @@ def _changed(repo, home):
 
 def _left_outside(repo, home):
     """Print what is not committed in `home`: edited files that were not taken, and new files."""
-    for text, args in (("Still not committed, and not let in", ("diff", "--name-only", "-z", "HEAD")),
-                       ("New files, which are not added for the owner (git add those that belong, then ask "
-                        "again)", ("ls-files", "--others", "--exclude-standard", "-z"))):
-        names = [name for name in repo.git(*args, cwd=home).split("\0") if name]
-        if names:
-            print("%s:%s" % (text, "".join("\n  " + name for name in names)))
+    def names(*args):
+        return [name for name in repo.git(*args, "-z", cwd=home).split("\0") if name]
+
+    # A file that `git add -N` only registered shows as added against HEAD: it is a new file.
+    edited = names("diff", "--no-renames", "--name-only", "--diff-filter=a", "HEAD")
+    new = names("ls-files", "--others", "--exclude-standard")
+    new += names("diff", "--no-renames", "--name-only", "--diff-filter=A", "HEAD")
+    for text, files in (("Still not committed, and not let in", edited),
+                        ("New files, which are not added for the owner (git add those that belong, then ask "
+                         "again)", new)):
+        if files:
+            print("%s:%s" % (text, "".join("\n  " + name for name in files)))
+
+
+def _stage_old_files(repo, home):
+    """Stage every edited or deleted file that Git has, and nothing new.
+
+    `git add --update` would also take in the content of files that `git add -N` only registered.
+    """
+    for kinds, how in (("D", ("--force-remove",)), ("MT", ())):
+        files = repo.git("diff", "--no-renames", "--name-only", "--diff-filter=" + kinds,
+                         "--ignore-submodules=none", "-z", "HEAD", cwd=home)
+        if files:
+            repo.git("update-index", *how, "-z", "--stdin", input=files, cwd=home)
 
 
 def _own_work(repo, state, answer, allowed):
@@ -112,9 +182,17 @@ def _own_work(repo, state, answer, allowed):
             or repo.git("ls-files", "--unmerged", cwd=home):
         raise Attention("there is a merge half done in %s. Finish it or abort it (git merge --abort), then "
                         "run this again." % home)
-    # What the owner staged is what they mean; without that, every edited file that Git knows.
+    base = repo.branch_tip(repo.base)
+    left = repo.left_by_merge(home)
+    if left:
+        name, commit = left
+        raise Attention("what is staged in %s is exactly %s, which has not come in: a git merge that the door "
+                        "refused left its files there, and they are not the owner's own change. Clear them "
+                        "away with this command, then run this again:\n  git -C %s read-tree -m -u %s %s"
+                        % (home, name, shlex.quote(str(home)), commit, base))
+    # What the owner staged is what they mean; without that, every edited or deleted file that Git has.
     if not _changed(repo, home):
-        repo.git("add", "--update", cwd=home)
+        _stage_old_files(repo, home)
     names = _changed(repo, home)
     if not names:
         print("Nothing to let in: no file of %s has been changed." % repo.base)
@@ -124,7 +202,6 @@ def _own_work(repo, state, answer, allowed):
     if len(names) > 3:
         title += " and %d more" % (len(names) - 3)
     ref = "refs/heads/%s" % repo.base
-    base = repo.rev(ref)
     tree = repo.git("write-tree", cwd=home)
     commit = repo.git("commit-tree", tree, "-p", base, "-m", title, cwd=home)
     _warn_about_secrets(repo, base, commit, allowed)
@@ -139,7 +216,11 @@ def _own_work(repo, state, answer, allowed):
 def _require_committed(repo, branch):
     """Stop if a workspace of `branch` holds work that would be left behind."""
     for worktree in repo.worktrees():
-        if worktree.branch == branch and worktree.exists:
+        if worktree.branch == branch:
+            if not worktree.exists:
+                print("veto: warning: the workspace of %s at %s is not there, so work left uncommitted in it "
+                      "cannot be checked." % (branch, worktree.path), file=sys.stderr)
+                continue
             files = repo.git("--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain",
                              "--untracked-files=normal", cwd=worktree.path)
             if files:
@@ -152,28 +233,32 @@ def _branch(repo, state, branch, answer, allowed):
     """One branch, merged onto the base branch without a test run."""
     # Read the queue before the branch: whatever is in it by now is this draft or an earlier one.
     queued = [entry for entry in state.waiting() if entry["branch"] == branch]
-    tip = repo.rev("refs/heads/%s" % branch)
+    tip = repo.branch_tip(branch)
     if tip is None:
         raise Attention("there is no branch %s. Check the name, then run this again." % branch)
-    base = repo.rev("refs/heads/%s" % repo.base)
+    _require_committed(repo, branch)
+    base = repo.branch_tip(repo.base)
     if repo.is_ancestor(tip, base):
         for entry in queued:
             if repo.is_ancestor(entry["commit"], base):  # the last run was cut off before this
                 state.drop(entry)
         print("%s is already in %s." % (branch, repo.base))
         return 0
-    owner.require_unused(state, answer)
-    _require_committed(repo, branch)
+    owner.require_unused(state, answer, branch)
     with state.temporary_checkout(base, "allow") as checkout:
         conflicts = repo.combine(checkout, branch, tip)
         merged = repo.git("rev-parse", "HEAD", cwd=checkout)
     if conflicts:
-        state.append("back", branch=branch, commit=tip, why="conflict", detail=conflicts, log=None)
+        state.append("back", branch=branch, commit=tip, why="conflict", detail=conflicts, log=None,
+                     answer=answer.id)
         print("Sent back: %s clashes with %s in:%s\nIts writer merges %s into the branch, settles these "
-              "files and commits. The owner's answer was not used and still holds."
+              "files and commits. The owner's answer still holds, for this branch only."
               % (branch, repo.base, "".join("\n  " + name for name in conflicts), repo.base))
         return 1
     _warn_about_secrets(repo, base, merged, allowed)
+    for entry in queued:
+        if entry["commit"] != tip:
+            state.drop(entry)  # an old draft: if the power goes after the move, it must not come in later
     _land(repo, state, base, merged, [branch], answer)
     for entry in queued:
         state.drop(entry)

@@ -38,6 +38,25 @@ class Item(helpers.TestCase):
         self.assertEqual(self.read(), ("Go ahead", "7:e3", ("Let login in?",)))
         self.assertEqual(self.orca.calls(), ["bot item show 7 --json"])
 
+    def test_an_answer_to_an_earlier_question_does_not_stand_in_for_the_latest_one(self):
+        first = [asked("Let login in?"), said("Go ahead", "e2", answers="e1", at=2)]
+        second = dict(asked("Let search in?", event="e3"), at=3)
+        self.orca.events(*first, second)
+        with self.assertRaisesRegex(Attention, "has not answered the latest question on item 7"):
+            self.read()
+        self.orca.events(*first, second, said("Yes, login", "e4", answers="e1", at=4))
+        with self.assertRaisesRegex(Attention, "has not answered the latest question"):
+            self.read()
+        self.orca.events(*first, second, said("Yes, search too", "e4", answers="e3", at=4))
+        self.assertEqual(self.read(), ("Yes, search too", "7:e4", ("Let search in?",)))
+        self.orca.events(*first, second, said("search is fine", "e5", answers=None, at=5))
+        self.assertEqual(self.read().words, "search is fine")
+
+    def test_an_item_number_is_read_as_a_number(self):
+        self.orca.events(said("yes", answers=None))
+        self.assertEqual([self.read(item).id for item in ("07", "#007", "7")], ["7:e2"] * 3)
+        self.assertEqual(self.orca.calls(), ["bot item show 7 --json"] * 3)
+
     def test_a_comment_of_the_owners_own_has_no_question(self):
         self.orca.events(asked("Let login in?"), said("Merge my change", answers=None))
         self.assertEqual(self.read("#7"), ("Merge my change", "7:e2", ()))

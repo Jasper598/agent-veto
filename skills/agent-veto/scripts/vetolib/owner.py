@@ -6,6 +6,7 @@ can first see whether this very answer has done its work already.
 
 import json
 import os
+import re
 import subprocess
 from typing import NamedTuple
 
@@ -31,7 +32,10 @@ def read(args, cwd):
         if not args.said.strip():
             raise Attention("--said is empty. Pass the owner's own words, exactly as they said them.")
         return Answer(args.said, None)
-    return _from_item(args.item.strip().lstrip("#"), cwd)
+    item = args.item.strip().lstrip("#")
+    if re.fullmatch(r"[0-9]+", item):
+        item = str(int(item))  # "07" is item 7: one item, one spelling in the record
+    return _from_item(item, cwd)
 
 
 def show(answer):
@@ -47,11 +51,22 @@ def show(answer):
         print("  (written on the item, not as an answer to a question)")
 
 
-def require_unused(state, answer):
-    """Raise Attention if this answer is on record: one answer covers one thing."""
-    if answer.id is not None and any(entry.get("answer") == answer.id for entry in state.entries()):
-        raise Attention("the answer %s was already used, and one answer covers one thing. Ask the owner "
-                        "again." % answer.id)
+def require_unused(state, answer, branch=None):
+    """Raise Attention if this answer is on record: one answer covers one thing.
+
+    An answer that was given to a branch which was then sent back still holds, for that branch only.
+    """
+    if answer.id is None:
+        return
+    for entry in state.entries():
+        if entry.get("answer") != answer.id:
+            continue
+        if entry.get("kind") != "back":
+            raise Attention("the answer %s was already used, and one answer covers one thing. Ask the owner "
+                            "again." % answer.id)
+        if entry["branch"] != branch:
+            raise Attention("the answer %s was already used for %s, which was sent back: it holds for that "
+                            "branch only. Ask the owner again." % (answer.id, entry["branch"]))
 
 
 def _from_item(item, cwd):
@@ -76,6 +91,16 @@ def _from_item(item, cwd):
         if not written:
             raise Attention("the owner has not answered on item %s yet. Wait for the answer, then run the "
                             "same command again. %s" % (item, instead))
+        questioned = [event for event in events if (event.get("data") or {}).get("ask")]
+        if questioned:
+            # An answer to an earlier question, or a remark from before this one, says nothing about it.
+            last = max(questioned, key=lambda event: event["at"])
+            written = [event for event in written
+                       if (event["data"].get("answers") == last["id"] if event["data"].get("answers")
+                           else event["at"] > last["at"])]
+            if not written:
+                raise Attention("the owner has not answered the latest question on item %s yet. Wait for "
+                                "the answer, then run the same command again. %s" % (item, instead))
         latest = max(written, key=lambda event: event["at"])
         asked = latest["data"].get("answers")
         questions = tuple(question["prompt"] for event in events if asked and event["id"] == asked

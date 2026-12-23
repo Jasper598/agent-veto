@@ -2,8 +2,11 @@
 
 import os
 import shutil
+import subprocess
+import sys
 import unittest
 
+import helpers
 from install_scene import EARLIER, Installing
 from stand_ins import script, snapshot
 from vetolib import door
@@ -36,6 +39,37 @@ class Hooks(Installing):
         for args in ((), ("--yes",)):
             self.assertIn("is taken too", self.init(project, code=2, args=args))
         self.assertEqual(snapshot(project.root), before)
+
+    def test_a_file_under_the_other_name_that_is_not_on_record_stops_it(self):
+        project = self.scene()
+        stray = project.root / ".git/hooks/reference-transaction.before-veto"
+        script(stray, EARLIER)
+        before = snapshot(project.root)
+        for args in ((), ("--yes",)):
+            self.assertIn("did not put it there", self.init(project, code=2, args=args))
+        self.assertEqual(snapshot(project.root), before)  # it was not run either
+
+    def test_two_installations_waiting_in_line_keep_the_earlier_hook(self):
+        project = self.scene()
+        hook = project.root / ".git/hooks/reference-transaction"
+        script(hook, EARLIER)
+        earlier = hook.read_bytes()
+        holder = helpers.python("import sys\nfrom vetolib.repo import Repo\nfrom vetolib.state import State\n"
+                                "with State(Repo(sys.argv[1])).lock():\n    print(flush=True)\n    sys.stdin.read()\n",
+                                project.root)
+        holder.stdout.readline()
+        waiting = [subprocess.Popen([sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "init", "--yes"],
+                                    cwd=project.root, text=True, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(2)]
+        for process in waiting:
+            self.assertIn("waiting for another veto command", process.stderr.readline())  # it has planned
+        helpers.finish(holder)
+        for process in waiting:
+            _, error = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, error)
+        self.assertEqual(hook.with_name("reference-transaction.before-veto").read_bytes(), earlier)
+        self.uninstall(project)
+        self.assertEqual(hook.read_bytes(), earlier)
 
     def husky(self):
         """master, husky's relative hooks folder with its own hook, and a second worktree."""
