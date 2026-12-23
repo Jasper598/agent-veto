@@ -46,6 +46,21 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
+def _check_door(repo, command):
+    """door.check(), telling about every hook that had to be put back."""
+    written = []
+    try:
+        door.check(repo, State(repo), written)
+    except Attention:
+        # status goes on: it says what is wrong with each place, along with everything else.
+        if command != "status" or repo.base is None:
+            raise
+    finally:
+        for place in written:
+            sys.stderr.write("veto: the hook at %s was missing or not as it should be, and has been written "
+                             "again. Something had removed or changed it: tell the owner.\n" % place)
+
+
 def main(argv=None):
     args = parse(argv)
     # File names that are not UTF-8 must not crash the report.
@@ -55,7 +70,7 @@ def main(argv=None):
         command = importlib.import_module("vetolib." + ("install" if installing else args.command))
         repo = Repo(args.repository)
         if not installing:
-            door.check(repo, State(repo))
+            _check_door(repo, args.command)
         code = command.run(repo, args)
         if code not in (0, 1):
             raise ValueError("%s.run returned %r, not 0 or 1" % (command.__name__, code))

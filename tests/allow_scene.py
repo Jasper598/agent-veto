@@ -27,15 +27,3 @@ class Allowing(helpers.TestCase):
 
     def edited(self, project):
         return project.git("diff", "--name-only", "HEAD").split()
-
-    def check_cut(self, project, seen):
-        """After a cut and a second run: the same things in once, and nothing else taken."""
-        expected, branches, answer = seen
-        self.assertEqual(project.git("rev-parse", "main^{tree}"), expected["tree"])
-        self.assertEqual(self.subject(project), expected["subject"])
-        self.assertEqual(self.edited(project), expected["edited"])
-        self.assertEqual([(e["branches"], e["answer"], e["owner"]) for e in self.came_in(project)],
-                         [(branches, answer, "go")])
-        self.assertEqual(project.state().waiting(), [])
-        self.assertEqual(project.state().checkout_paths(), [])
-        self.assertEqual([w.path for w in project.repo().worktrees() if w.path.name.startswith("veto-")], [])

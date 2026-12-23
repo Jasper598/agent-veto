@@ -1,10 +1,17 @@
-"""Run veto.py and lose power right after its nth change: CUT_AFTER=n python3 cut_after.py <arguments>.
+"""Run veto.py, count its changes, and lose power right after the nth one.
 
-A change is a file renamed, replaced or removed, a line added to the record, or a Git command that
-writes. Exit code 9 means the power was cut; anything else is veto's own.
+    CUT_AFTER=n CUT_STEPS=<file> python3 cut_after.py <arguments of veto>
+
+Every change is noted in CUT_STEPS as soon as it is made; CUT_AFTER=0 never cuts. A change is: a
+file or folder made, renamed, replaced or removed (writing a state file, dropping from the queue),
+a line added to the record, a Git command that writes (making and removing a temporary checkout
+among them), and the start and the end of a test command. Exit code 9 means the power was cut,
+which stops the test commands too; anything else is veto's own.
 """
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -16,39 +23,83 @@ import veto  # noqa: E402
 from vetolib.state import State  # noqa: E402
 
 left = int(os.environ["CUT_AFTER"])
+notes = os.open(os.environ["CUT_STEPS"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+running = []  # the test commands
 
 
-def writes(command, *args, **options):
-    """True for the Git commands that change something."""
+def changed(what):
+    global left
+    os.write(notes, (what + "\n").encode())
+    left -= 1
+    if not left:
+        for process in running:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        os._exit(9)
+
+
+def git_command(command):
+    """"git <name>" for a Git command that changes something, else None."""
     if not isinstance(command, list) or command[0] != "git":
-        return False
+        return None
     words = command[1:]
-    while words[0] in ("-c", "--no-optional-locks"):
+    while words[0] in ("-c", "--no-optional-locks", "--literal-pathspecs"):
         words = words[2 if words[0] == "-c" else 1:]
     if words[0] == "config":
-        return "--get" not in words
+        return None if "--get" in words else "git config"
     if words[0] == "worktree":
-        return words[1] in ("add", "remove")
-    return words[0] in ("update-ref", "add", "write-tree", "commit-tree", "merge")
+        return "git worktree " + words[1] if words[1] in ("add", "remove", "prune") else None
+    if words[0] == "read-tree" and "-n" in words:
+        return None
+    writes = ("add", "commit-tree", "hash-object", "merge", "mktree", "read-tree", "update-index",
+              "update-ref", "write-tree")
+    return "git " + words[0] if words[0] in writes else None
 
 
-def cut(owner, name, counts=lambda *args, **options: True):
+def count(owner, name, describe):
+    """Call changed() after every call of owner.name that describe() gives words for."""
     real = getattr(owner, name)
 
     def and_count(*args, **options):
-        global left
         result = real(*args, **options)
-        if counts(*args, **options):
-            left -= 1
-            if not left:
-                os._exit(9)
+        what = describe(*args, **options)
+        if what:
+            changed(what)
         return result
 
     setattr(owner, name, and_count)
 
 
-for name in ("replace", "rename", "unlink", "rmdir"):
-    cut(os, name)
-cut(State, "append")
-cut(subprocess, "run", writes)
+def of_path(name, which):
+    """Words for a file operation: its name and the folder it happened in."""
+    return lambda *args, **options: "%s %s" % (name, os.path.basename(os.path.dirname(os.fspath(args[which]))))
+
+
+for name, which in (("mkdir", 0), ("unlink", 0), ("rmdir", 0), ("replace", 1), ("rename", 1)):
+    count(os, name, of_path(name, which))
+count(State, "append", lambda state, kind, **fields: "record " + kind)
+count(subprocess, "run", lambda command, *args, **options: git_command(command))
+
+# The test commands are the only ones veto starts through a shell.
+start = subprocess.Popen.__init__
+
+
+def started(self, *args, **options):
+    start(self, *args, **options)
+    if options.get("shell"):
+        running.append(self)
+        changed("test command started")
+
+
+subprocess.Popen.__init__ = started
+for name in ("poll", "wait"):
+    def ended(self, *args, real=getattr(subprocess.Popen, name), **options):
+        code = real(self, *args, **options)
+        if code is not None and self in running:
+            running.remove(self)
+            changed("test command ended")
+        return code
+
+    setattr(subprocess.Popen, name, ended)
+
 sys.exit(veto.main(sys.argv[1:]))

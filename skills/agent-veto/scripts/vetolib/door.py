@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from vetolib.repo import Attention
@@ -11,6 +12,7 @@ HOOK_NAME = "reference-transaction"
 HOOK_SOURCE = Path(__file__).resolve().parents[2] / "hooks" / HOOK_NAME
 # Read now: `veto merge` may be updating veto itself while it runs.
 HOOK = HOOK_SOURCE.read_bytes()
+LOCK_PAUSES = (0, 0.02, 0.05, 0.1, 0.3)  # seconds before each try of the self-test
 
 
 class Outside(Attention):
@@ -109,10 +111,14 @@ def install_hook(place):
     os.replace(temporary, place)
 
 
-def check(repo, state):
+def check(repo, state, written=None):
     """Make sure every worktree has the hook, restoring it where veto may.
 
     A hook that is missing, an older one of ours, damaged or not executable is written anew.
+
+    Args:
+        written: a list that gets each path as it is written, for a caller that has to say so even
+            when a later place makes this fail.
 
     Returns:
         The paths that were written.
@@ -123,7 +129,7 @@ def check(repo, state):
     """
     if repo.base is None:
         raise Attention("veto is not installed in this repository. Run: veto init")
-    written = []
+    written = [] if written is None else written
     for place in hook_places(repo):
         if _in_order(place):
             continue
@@ -150,6 +156,9 @@ def probe(repo, worktree=None):
     Returns:
         True only if the hook refused it, saying "agent-veto:". False means the door is open.
         Always leaves the same three small unreferenced objects for one position of the branch.
+
+    Raises:
+        Attention: the branch stayed locked by another Git process, so the hook was never asked.
     """
     if repo.base is None:
         return False
@@ -163,9 +172,17 @@ def probe(repo, worktree=None):
     blob = repo.git("hash-object", "-w", "--stdin", input="probe\n", cwd=cwd)
     tree = repo.git("mktree", input="100644 blob %s\tagent-veto-probe\n" % blob, cwd=cwd)
     commit = repo.git("commit-tree", "--no-gpg-sign", tree, "-p", ref, "-m", "probe", env=who, cwd=cwd)
-    done = repo.git("update-ref", "--stdin", cwd=cwd, ok=False,
-                    input="start\nupdate %s %s\nprepare\nabort\n" % (ref, commit))
-    return done.returncode != 0 and "agent-veto:" in done.stdout + done.stderr
+    for pause in LOCK_PAUSES:  # a merge that is moving the branch holds it for a moment
+        time.sleep(pause)
+        done = repo.git("update-ref", "--stdin", cwd=cwd, ok=False,
+                        input="start\nupdate %s %s\nprepare\nabort\n" % (ref, commit))
+        if done.returncode != 0 and "agent-veto:" in done.stdout + done.stderr:
+            return True
+        if "cannot lock ref" not in done.stderr:
+            return False
+    raise Attention("the self-test could not run, because Git cannot lock %s. Run the command again; if no "
+                    "other command is running, delete the lock file that Git names:\n%s"
+                    % (repo.base, done.stderr.strip()))
 
 
 def _remote_has(repo, commit):

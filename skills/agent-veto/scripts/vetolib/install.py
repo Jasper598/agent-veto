@@ -318,16 +318,26 @@ def _record_position(repo, state):
         print("Recorded a move of %s to %s that had not been written down." % (repo.base, healed["main"][:12]))
 
 
-def _verify_door(repo, state):
+def verify_door(repo, state):
     """Try the door from every place that has a hook; raise Attention unless all are locked."""
     open_places = []
     for place in door.hook_places(repo):
         if not door._in_order(place):
             open_places.append(_by_hand(place) if not door.can_write(repo, place)
                                else "%s is not veto's hook. Run veto init --yes again." % place)
+    worktrees = repo.worktrees()
+    # Read after listing: a checkout that another veto made in between is on record by now.
     temporary = set(state.checkout_paths())
-    for worktree in repo.worktrees():
-        if worktree.exists and worktree.path not in temporary and not door.probe(repo, worktree.path):
+    for worktree in worktrees:
+        if not worktree.exists or worktree.path in temporary:
+            continue
+        try:
+            locked = door.probe(repo, worktree.path)
+        except (OSError, Attention):
+            if worktree.exists:
+                raise
+            continue  # removed since it was listed
+        if not locked:
             open_places.append("in %s the self-test was not refused: %s can be moved from there without "
                                "an approval." % (worktree.path, repo.base))
     if open_places:
@@ -345,7 +355,7 @@ def _init(repo, yes):
         _apply(repo, State(repo), plan)
         repo = Repo(repo.root)  # it has a base branch now
         _record_position(repo, State(repo))
-        _verify_door(repo, State(repo))
+        verify_door(repo, State(repo))
     print("\ndoor: locked")
     return 0
 

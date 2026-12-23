@@ -2,7 +2,9 @@
 
 import os
 import shutil
+import time
 import unittest
+from unittest import mock
 
 import helpers
 from vetolib import door
@@ -214,6 +216,18 @@ class Probe(helpers.TestCase):
         first = objects()
         door.probe(project.repo())
         self.assertEqual((len(first - before), objects()), (3, first))
+
+    def test_a_branch_that_is_locked_is_not_taken_for_an_open_door(self):
+        project = self.project()
+        files = (project.root / ".git/refs/heads").is_dir() and not (project.root / ".git/reftable").is_dir()
+        lock = project.root / (".git/refs/heads/main.lock" if files else ".git/reftable/tables.list.lock")
+        lock.touch()
+        with self.assertRaisesRegex(Attention, "Git cannot lock main"):
+            door.probe(project.repo())
+        # A move that is under way lets go after a moment.
+        real = time.sleep
+        with mock.patch.object(door.time, "sleep", lambda pause: lock.unlink() if pause else real(0)):
+            self.assertTrue(door.probe(project.repo()))
 
 
 class Settle(helpers.TestCase):
