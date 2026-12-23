@@ -21,6 +21,7 @@ Run commands as `python3 <skill_dir>/scripts/veto.py -C <repository> <command>`,
 | `veto init`, then `veto init --yes` | Lists what installing would change, then does it |
 | `veto merge <branch> ...` | Tests finished branches as one batch, lets in what passes, sends back the rest. Without a branch: whatever is waiting |
 | `veto allow [<branch>] --said '<words>'` or `--item <n>` | Lets in one thing without tests, on the owner's word |
+| `veto allow --outside`, with `--said` or `--item` | Claims commits that came into main from outside, on the owner's word |
 | `veto uninstall`, then `veto uninstall --yes` | Lists what would be removed, then removes it. Only when the owner asks |
 
 | Exit code | Meaning | Next step |
@@ -41,7 +42,7 @@ Run commands as `python3 <skill_dir>/scripts/veto.py -C <repository> <command>`,
 1. **Plan.** Write `.shared_agent/plans/<version>.md`: what the owner gets, the tasks (goal, files, existing behaviour that changes, how to check), and what is left out.
 2. **A look at the plan** (see below). Change the plan as the owner decides.
 3. **Start.** Hand out work only after the owner agrees. Write their exact words at the end of the plan.
-4. **Writers.** Give each task to a writer in its own workspace, with the rules for writers below. Start independent tasks at the same time. Tasks that change the same file go one after the other. Note next to each task in the plan its branch and how to reach its writer (in Orca `dispatch:<id>`), so that a new chat finds them.
+4. **Writers.** Give each task to a writer in its own workspace, with the rules for writers below. Start independent tasks at the same time. Tasks that change the same file go one after the other. Note next to each task in the plan its branch and how to reach its writer (in Orca `dispatch:<id>`), so that a new chat finds them. Run `veto status` right after starting them: it puts the lock into new workspaces that need their own.
 5. **Merge.** When writers finish: `veto merge <branch> <branch> ...`, everything that is ready in one call. Run it in the background if the tests are slow; if it is cut off, run it again. Hand whatever comes back to its writer, in the same chat, with the printed reason.
 6. **A look at the code**, when everything is in. Give the points the owner picked to the AI that wrote that part, in its old chat, then `veto merge` again. The tests decide; look again only if the owner asks.
 7. **Release** (see below).
@@ -53,24 +54,31 @@ Inside Orca, start writers with `orca orchestration worker-start --worktree new-
 
 Twice per version, on the plan and then on the code. There is no command for this yet.
 
-1. Start a new AI in its own workspace: the first entry of `advisers`, the next one only if that one cannot. Outside Orca, run it in a checkout made with `git worktree add --detach <folder> <main branch>`, read-only if its CLI offers that.
-2. Send it this, filled in, and not one word of your own:
+1. Fill in `<skill_dir>/prompts/plan.md` or `code.md`: put a value in every `{…}`, change nothing else and add not one word of your own. Save the result as `.shared_agent/looks/<version>-<plan or code>[-<feature>]-<number>.task.md`.
 
-   ```text
-   You did not write this, and you cannot block anything: the owner, who does not read code, decides what to act on.
-   Do not change, create or delete any file.
-   <plan look>  Below is the plan. Read the files it names and what calls them.
-   <code look>  Below is the plan. See what was built with: git diff <from> <commit>
-                Full test run on that commit: <result>. Let in without tests: <list, or none>.
-   Give every point you find, the most serious first, with no limit. Write in <language>, in plain words for
-   someone who does not read code. For each point: what goes wrong, what happens if it stays, what to change,
-   and file:line. End with what you could not check.
-   The plan:
-   <the whole plan>
-   ```
-   `<from>` is the last version tag. Before the first one, it is where the main branch stood when veto was installed: `main` of the first `init` line in `.git/agent-veto/log.jsonl` (only read that file), not the first commit of the repository.
-3. Save its answer unchanged as `.shared_agent/looks/<version>-<plan or code>-<number>.md`, and note in the plan which commit it looked at.
-4. Tell the owner every point, leaving none out, most serious first, each with what happens if it stays and what you recommend, and attach the adviser's own text. The owner picks.
+   | Blank | What goes in |
+   | --- | --- |
+   | `{version}` | The version being planned |
+   | `{nonce}` | A new random string (`openssl rand -hex 8`) that is not in the plan |
+   | `{plan}` | The whole plan, unchanged |
+   | `{from}` | The last version tag. Before the first one, `main` of the first `init` line in `.git/agent-veto/log.jsonl` (only read that file): where main stood when veto was installed, not the first commit of the repository |
+   | `{to}` | The commit of the main branch that is looked at |
+   | `{merged}` | The output of `git log --first-parent --format='- %s' {from}..{to}` |
+   | `{tests}` | The result of the full tests on exactly `{to}`, from the `veto merge` that let it in. If the last thing in was untested, run them once, as in step 2 of Release |
+   | `{old_tests}` | The output of `git diff --name-status --diff-filter=MDR {from} {to} -- <test files>`, or `none` |
+   | `{allowed}` | The `log.jsonl` lines since `{from}` with `"kind": "in"` and `"tested": false`, or `none` |
+   | `{files}` | Nothing. For one feature of several: `. Look only at these files: <every file its branches changed>`, with no full stop at the end |
+   | `{generated}` | `generated` in the settings |
+   | `{language}` | `language` in the settings |
+   | `{answer_to}` | In Orca: `Write your whole answer to the file <absolute path>, then finish with one line.` with the path of the task file, ending in `.md` instead of `.task.md`. Without Orca, nothing |
+
+2. Several features in one version: look at each separately, one adviser each, all at the same time, each with its own `{files}`. Every branch that went in belongs to one feature. Collect all answers before you tell the owner.
+3. Start a new AI with the first entry of `advisers`, the next one only if that one cannot.
+   - In Orca: `orca orchestration worker-start --worktree new-child --base-branch <to> --setup skip --display-name 'advice <version> <plan or code> <model>' --agent <agent> --model <model> --effort <effort> --spec-file <task file>`. The adviser writes its whole answer to the file itself. Do not copy it out of its chat, which may cut long text short.
+   - Without Orca, in a checkout made with `git worktree add --detach <folder> <to>`. For `codex`: `codex exec -s read-only --ephemeral --skip-git-repo-check -m <model> -c model_reasoning_effort=<effort> -o <answer file> -C <folder> - < <task file>`. For `claude`, from inside `<folder>`: `env -u CLAUDECODE claude -p --restricted --strict-mcp-config --tools Read,Grep,Glob,Bash --allowedTools Read Grep Glob 'Bash(git diff *)' 'Bash(git log *)' 'Bash(git show *)' --no-session-persistence --model <model> --effort <effort> < <task file> > <answer file>`, with the files as absolute paths.
+4. Leave the answer file as it is, and note in the plan which commit was looked at.
+5. Tell the owner every point, leaving none out, most serious first, each with what happens if it stays and what you recommend, and attach the adviser's own text. The owner picks.
+6. Remove the adviser's workspace: `orca worktree rm --worktree path:<folder> --delete-branch`, or `git worktree remove --force <folder>`.
 
 ## Release a version
 
@@ -88,9 +96,12 @@ There is no command for this yet.
 | veto is not installed | Set up the repository |
 | the door is not locked | Run `veto init --yes`. If it says the owner has to copy the hook, ask them. Merge nothing until it says `door: locked` |
 | the hook was missing and has been written again | Tell the owner: something had removed or changed it |
-| main moved outside the door | Ask the owner about the listed commits. Theirs to keep: `veto allow` without a branch. Otherwise the owner moves main back, or tells you to run the printed commands |
+| main moved outside the door | Ask the owner about the listed commits, on their own. Theirs to keep: `veto allow --outside`. Otherwise the owner moves main back, or tells you to run the printed commands |
 | main was rewound, rewritten, became a symbolic ref or is gone | Tell the owner. They put it back, or tell you to run the printed commands |
 | waiting to go in | `veto merge` |
+| the settings cannot be used | Correct `.shared_agent/config.toml` as the message says |
+| the checkout of main holds the files of a refused `git merge` | Run the printed command, before any `veto allow` |
+| a queued branch is deleted | It counts as withdrawn; the next `veto merge` takes it off the queue |
 | tests failed, or conflict with the main branch | The writer merges the main branch into its branch, fixes it and commits. Then `veto merge <branch>` |
 | uncommitted files | The writer commits them or lists them in `.gitignore` |
 | looks like a secret | The writer rewrites the branch so that no commit holds it. A made-up key for a test goes in a file listed in `secrets_ok` |
@@ -100,13 +111,14 @@ There is no command for this yet.
 | the checkout of main cannot take the new commits | First clear what a refused `git merge` left behind (see Rules). Then, for files of the owner's own, ask whether to let them in (`veto allow`) or move them away |
 | a veto command is running | Wait, then `veto status` again |
 
-To reach the writer of a branch that was sent back, use its old chat; the plan notes which one. If that is not possible, give a new writer in the same workspace the task, the printed reason and the test output. A branch that is given up: delete it, and it is no longer listed.
+To reach the writer of a branch that was sent back, use its old chat; the plan notes which one. If that is not possible, give a new writer in the same workspace the task, the printed reason and the test output. A branch that is given up: delete it. If a draft of it is queued, that counts as withdrawn.
 
 ## Rules
 
 - Do not move the main branch with Git, and do not touch `.git/agent-veto`. The one exception: the commands that `veto status` prints to move main back, once the owner tells you to run them.
-- If somebody ran `git merge` or `git pull` on main and the door refused it, the files it brought are already in the folder. Put them back at once, in that checkout: `git merge --abort`, or, when Git says there is no merge to abort, `git read-tree -m -u <to> <from>` with the two commits the door printed. If those are gone: `<from>` is where main stands, and for `<to>` try the commits of the branch, newest first, until `git status` shows none of its files; a wrong one is refused or puts back only a part, and nothing is lost. Both commands leave the owner's own changes alone; `git reset --hard` would delete them. Do this before any `veto allow`, or untested files pass for the owner's. (A refused `git commit` is different: those files are the writer's or owner's own. Leave them.)
-- `veto allow` is for the owner's own words only. Tell them exactly what it would let in and ask; never decide it yourself. One answer covers one thing: one branch, their own edits, or commits that came in from outside.
+- If somebody ran `git merge` or `git pull` on main and the door refused it, the files it brought are already in the folder. Run `veto status` first: if it recognises them, run the command it prints. If it does not, run in that checkout `git merge --abort`, or, when Git says there is no merge to abort, `git read-tree -m -u <to> <from>` with exactly the two commits the door printed then. If you do not have those, leave everything as it is and ask the owner; do not guess. Both commands leave the owner's own changes alone; `git reset --hard` would delete them. Do this before any `veto allow`, or untested files pass for the owner's. (A refused `git commit` is different: those files are the writer's or owner's own. Leave them.)
+- `veto allow` is for the owner's own words only. Tell them exactly what it would let in and ask; never decide it yourself. One answer covers one thing: one branch, their own edits, or, with `--outside`, commits that came in from outside. Ask about each on its own.
+- The full tests run once for each batch, inside `veto merge`, and once before a release. Do not run them in between. Test more only where something failed or where you can name the risk.
 - Do not add anything to what an adviser sees, and pass its points on without leaving any out.
 - Change who writes or advises only when the owner says so.
 - Keep long output out of this chat: read the end of a log, not all of it.
@@ -117,7 +129,7 @@ Put these at the end of every task:
 
 - Work only in this workspace and commit to its branch. The title of the last commit says in one line what the whole branch changes for the user, also after you come back to correct something.
 - Add tests that run the code you changed. If an existing test has to change, say which one and why.
-- Commit everything before you say you are done, and run the tests that cover your change.
+- Commit everything before you say you are done, and run the tests that cover your change, not the whole suite: `veto merge` runs that.
 - Never commit passwords, keys or .env files, and never touch the main branch.
 - If the task cannot be done as described, stop and say why.
 - Finish with at most 10 lines: what changed, what you ran, what you could not check.

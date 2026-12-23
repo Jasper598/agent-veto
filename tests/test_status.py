@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import subprocess
 import unittest
 from unittest import mock
@@ -118,31 +119,195 @@ class HowThingsStand(Status):
         self.assertIn(NOTHING_BACK, self.status(project))
 
 
-class TheDoor(Status):
-    def moved_back(self, project, out):
-        """Run, as printed, what status gives the owner to undo a change from outside."""
-        commands = re.findall(r"(?m)^      (git .*)$", out)
-        self.assertTrue(commands, out)
-        for command in commands:
-            done = subprocess.run(command, shell=True, cwd=project.root, text=True, capture_output=True)
-            self.assertEqual(done.returncode, 0, command + "\n" + done.stderr)
-        self.assertIn("door: locked", self.status(project))
+    def test_missed_files_that_are_taken_away_need_nothing_more(self):
+        project = self.shop()
+        project.write("notes.txt", "", cwd=project.worktree("idle"))
+        self.merge(project, "idle", code=1)
+        os.unlink(project.worktree("idle") / "notes.txt")
+        self.assertIn(NOTHING_BACK, self.status(project))
 
-    def test_commits_from_outside_are_listed_and_can_be_undone(self):
+    def test_missed_files_are_not_forgotten_when_the_commit_came_in_with_another_branch(self):
+        project = self.shop()
+        project.work("x", good("x"))
+        project.write("missed.py", "", cwd=project.worktree("x"))
+        self.merge(project, "x", code=1)
+        project.work("y", good("y"), at="x")
+        self.merge(project, "y")
+        self.assertEqual(self.listed(self.status(project)), ["x"])
+        tree, away = project.worktree("x"), self.folder / "unplugged"
+        tree.rename(away)  # it cannot be asked, so it is not taken for clean
+        self.assertEqual(self.listed(self.status(project)), ["x"])
+        away.rename(tree)
+        os.unlink(tree / "missed.py")
+        self.assertIn(NOTHING_BACK, self.status(project))
+
+    def test_a_rewritten_draft_that_came_in_with_another_branch(self):
+        project = self.shop()
+        project.work("x", {"key.txt": helpers.FAKE_KEY + "\n"})
+        self.merge(project, "x", code=1)
+        tree = project.worktree("x")
+        project.git("reset", "--quiet", "--hard", "main", cwd=tree)
+        project.commit(good("x"), "without the key", cwd=tree)
+        project.work("y", good("y"), at="x")
+        self.merge(project, "y")
+        self.assertIn(NOTHING_BACK, self.status(project))
+
+    def test_a_draft_withdrawn_from_the_queue_was_not_sent_back(self):
+        project = self.shop()
+        tip = project.work("x", good("x"))
+        project.state().append("back", branch="x", commit=tip, why="withdrawn", detail=[], log=None)
+        self.assertIn(NOTHING_BACK, self.status(project))
+
+    def test_a_queued_branch_that_was_deleted_is_called_withdrawn(self):
+        project = self.shop()
+        tip = project.work("x", good("x"))
+        project.state().hand_in("x", tip)
+        project.git("worktree", "remove", project.worktree("x"))
+        project.git("branch", "--quiet", "-D", "x")
+        out = self.status(project)
+        self.assertIn("x at %s" % tip[:12], out)
+        self.assertIn("its branch is deleted: that withdraws it", out)
+
+
+class TheSettings(Status):
+    def test_settings_that_cannot_be_used_are_named_and_the_rest_is_still_told(self):
         project = self.shop()
         project.state().hand_in("x", project.work("x", good("x")))
+        config = project.root / ".shared_agent/config.toml"
+        good_text = config.read_text()
+        for text, said in ((good_text.replace('base = "main"', 'base = "other"'), 'base is "other"'),
+                           ("test = [", "cannot be read")):
+            config.write_text(text)
+            out = self.status(project, code=2)
+            for part in ("door: locked", "settings: ", said, "waiting to go in (1)", "config.toml"):
+                self.assertIn(part, out)
+
+
+class TheDoor(Status):
+    def commands(self, out):
+        """The chain of commands that status prints for the owner, as one piece of text."""
+        found = re.search(r"(?m)^      git .*(?:(?<=\\)\n      .*)*", out)
+        self.assertTrue(found, out)
+        return found[0]
+
+    def run_as_printed(self, command):
+        """From a folder that has nothing to do with the project."""
+        return subprocess.run(command, shell=True, cwd=self.folder, text=True, capture_output=True)
+
+    def moved_back(self, project, out):
+        done = self.run_as_printed(self.commands(out))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("door: locked", self.status(project))
+
+    def outside(self, project, files, message="from somewhere"):
+        """A commit on main that did not come through the door."""
+        for path, content in files.items():
+            if content is None:
+                project.git("rm", "--quiet", path)
+            else:
+                project.write(path, content)
+                project.git("add", "--force", path)
+        project.unguarded("commit", "--quiet", "-m", message)
+        return project.rev()
+
+    def test_commits_from_outside_are_listed_and_can_be_undone(self):
+        project = self.shop(files={"old.txt": "old\n", "mine.txt": "m\n"})
+        project.state().hand_in("x", project.work("x", good("x")))
         was = project.rev()
-        project.unguarded("commit", "--quiet", "--allow-empty", "-m", "from somewhere")
-        outside = project.rev()
+        outside = self.outside(project, {"old.txt": None, "new.txt": "new\n"})
         project.write("price.py", "MINE\n")
+        project.write("mine.txt", "staged\n")
+        project.git("add", "mine.txt")
         out = self.status(project, code=2)
         for text in ("door: locked", "moved outside the door", "from somewhere", "main: main is at",
-                     "waiting to go in (1)", "veto allow --said", "main was changed outside the door"):
+                     "waiting to go in (1)", "veto allow --outside --said", "main was changed outside the door"):
             self.assertIn(text, out)
+        chain = self.commands(out)
+        self.assertEqual(len(chain.split(" && ")), 3, chain)
+        self.assertIn("read-tree -m -u %s %s" % (outside, was), chain)
+        self.assertIn("update-ref refs/heads/main %s %s" % (was, outside), chain)
         self.moved_back(project, out)
         self.assertEqual(project.rev(), was)
         self.assertEqual(project.rev("outside-the-door-" + outside[:12]), outside)
         self.assertEqual((project.root / "price.py").read_text(), "MINE\n")
+        self.assertEqual(project.git("diff", "--cached", "--name-only"), "mine.txt")
+        self.assertEqual((project.root / "old.txt").read_text(), "old\n")
+        self.assertFalse((project.root / "new.txt").exists())
+
+    def test_nothing_moves_when_a_command_of_the_chain_cannot_do_its_part(self):
+        project = self.shop()
+        was = project.rev()
+        outside = self.outside(project, {"new.txt": "new\n"})
+        name = "outside-the-door-" + outside[:12]
+        project.git("branch", name, was)  # the name is taken: the commits are not saved
+        chain = self.commands(self.status(project, code=2))
+        self.assertNotEqual(self.run_as_printed(chain).returncode, 0)
+        self.assertEqual((project.rev(), (project.root / "new.txt").exists()), (outside, True))
+        project.git("branch", "-D", name)
+        project.write("new.txt", "the owner's\n")  # in the way of taking the files back
+        self.assertNotEqual(self.run_as_printed(chain).returncode, 0)
+        self.assertEqual((project.rev(), (project.root / "new.txt").read_text()), (outside, "the owner's\n"))
+        # Tried again after that was seen to: the branch that now exists is not made a second time.
+        project.git("checkout", "--quiet", "--", "new.txt")
+        self.moved_back(project, self.status(project, code=2))
+        self.assertEqual(project.rev(), was)
+
+    def test_main_that_moved_again_or_a_checkout_that_changed_branch_is_not_rolled_back_wrongly(self):
+        project = self.shop()
+        was = project.rev()
+        self.outside(project, {"new.txt": "new\n"})
+        chain = self.commands(self.status(project, code=2))
+        later = self.outside(project, {"later.txt": "later\n"})
+        self.assertNotEqual(self.run_as_printed(chain).returncode, 0)
+        self.assertEqual((project.rev(), (project.root / "later.txt").read_text()), (later, "later\n"))
+
+        project.git("reset", "--quiet", "--hard", "main")
+        chain = self.commands(self.status(project, code=2))
+        project.git("checkout", "--quiet", "-b", "other", was)
+        other = project.commit({"theirs.txt": "kept\n"})
+        self.assertEqual(self.run_as_printed(chain).returncode, 0)
+        self.assertEqual((project.rev(), project.rev("other")), (was, other))
+        self.assertEqual(((project.root / "theirs.txt").read_text(), project.git("status", "--porcelain")),
+                         ("kept\n", ""))
+
+    def test_private_files_that_moving_back_would_write_over_are_named_first(self):
+        project = self.shop(files={"private.local": "shared\n", "folder/kept.local": "shared\n"})
+        self.outside(project, {"private.local": None, "folder/kept.local": None, "new.txt": "n\n"})
+        self.assertNotIn("move these aside", self.status(project, code=2))
+        project.write("private.local", "PRIVATE\n")
+        project.write("folder", "a file where a folder has to be\n")
+        out = self.status(project, code=2)
+        warning = out.split("move these aside")[1].split("git -C")[0]
+        self.assertIn("private.local", warning)
+        self.assertIn("folder", warning)
+        self.assertNotIn("new.txt", warning)
+
+    def test_main_checked_out_nowhere_is_moved_back_without_touching_any_files(self):
+        project = self.shop()
+        project.git("checkout", "--quiet", "-b", "elsewhere")
+        was = project.rev()
+        tree = project.git("rev-parse", "main^{tree}")
+        outside = project.git("commit-tree", tree, "-p", was, "-m", "from somewhere")
+        project.unguarded("update-ref", "refs/heads/main", outside)
+        out = self.status(project, code=2)
+        self.assertNotIn("read-tree", out)
+        self.moved_back(project, out)
+        self.assertEqual(project.rev(), was)
+
+    def test_files_that_a_refused_merge_left_are_named_with_the_command_that_clears_them(self):
+        project = self.shop()
+        tip = project.work("banner", {"banner.txt": "sale\n"})
+        main = project.rev()
+        project.write("price.py", "MINE\n")
+        self.assertNotEqual(project.git("merge", "--quiet", "banner", check=False).returncode, 0)
+        out = self.status(project)
+        self.assertIn("holds the files of banner", out)
+        command = "git -C %s read-tree -m -u %s %s" % (shlex.quote(str(project.root)), tip, main)
+        self.assertIn(command, out)
+        self.assertEqual(self.run_as_printed(command).returncode, 0)
+        self.assertFalse((project.root / "banner.txt").exists())
+        self.assertEqual((project.root / "price.py").read_text(), "MINE\n")
+        self.assertNotIn("holds the files of", self.status(project))
 
     def test_every_other_change_from_outside_can_be_undone_too(self):
         for name in ("rewound", "gone", "symbolic"):
