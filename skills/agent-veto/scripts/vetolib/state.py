@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -12,10 +13,11 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vetolib.repo import NO_HOOKS
+from vetolib.repo import IN_TEMPORARY
 
 SWEPT_COMMANDS = ("merge", "allow")
 TEMPORARY = ".veto-tmp-"  # how the name of a file begins that is still being written
+_TEMPORARY_NAME = re.compile(re.escape(TEMPORARY) + "[0-9a-f]{16}")  # the whole of it
 
 
 def timestamp():
@@ -50,10 +52,15 @@ def replace_file(path, data, mode=None):
 
 
 def remove_temporary_files(folders):
-    """Remove what a cut left in `folders`. Call only while holding State.lock()."""
+    """Remove what a cut left in `folders`. Call only while holding State.lock().
+
+    Only names that replace_file() makes are removed; a file of the owner's that merely begins the
+    same way stays.
+    """
     for folder in folders:
         for path in folder.glob(TEMPORARY + "*"):
-            path.unlink(missing_ok=True)
+            if _TEMPORARY_NAME.fullmatch(path.name):
+                path.unlink(missing_ok=True)
 
 
 def _write_json(path, data):
@@ -188,13 +195,16 @@ class State:
     def drop(self, entry):
         """Take `entry` (from waiting()) and older drafts of its branch out of the queue.
 
-        Drafts handed in after it stay.
+        Drafts handed in after it stay. The oldest goes first and `entry` itself last, so that
+        after a cut no older draft takes its place.
         """
         with self._queue_lock():
-            for path, other in list(self._queued()):
-                if other["branch"] == entry["branch"] and (
-                        other["commit"] == entry["commit"] or other["at"] <= entry["at"]):
-                    path.unlink()
+            gone = [(other["commit"] == entry["commit"], other["at"], path)
+                    for path, other in self._queued()
+                    if other["branch"] == entry["branch"]
+                    and (other["commit"] == entry["commit"] or other["at"] <= entry["at"])]
+            for _, _, path in sorted(gone):
+                path.unlink()
 
     # --- temporary checkouts: written down before they exist, so that only ours are ever removed
 
@@ -202,7 +212,9 @@ class State:
     def temporary_checkout(self, commit, command):
         """Context manager giving the path of a fresh detached checkout of `commit`.
 
-        It lives in the system temporary folder and is removed on leaving the block. `command`
+        All files of the commit are in it, whatever the owner's sparse checkout leaves out; run
+        further Git commands that change it with repo.IN_TEMPORARY. It lives in the system
+        temporary folder and is removed on leaving the block. `command`
         is who made it ("merge", "allow", ...); sweep() only clears those of merge and allow,
         so a new command that needs lasting cleanup must be added to SWEPT_COMMANDS.
         """
@@ -211,7 +223,10 @@ class State:
         note = self._checkouts / ("%s-%s" % (command, token))
         try:  # from before the note is there: Ctrl-C may come right after it is written
             _write_json(note, {"path": str(path)})
-            self.repo.git(*NO_HOOKS, "worktree", "add", "--quiet", "--detach", str(path), commit)
+            self.repo.git(*IN_TEMPORARY, "worktree", "add", "--quiet", "--detach", str(path), commit)
+            # Git 2.36 and newer hand the owner's sparse patterns on to a new worktree. This removes
+            # the copy of the new one, so that Git commands run by the tests keep all files too.
+            (self.repo.common / "worktrees" / path.name / "info" / "sparse-checkout").unlink(missing_ok=True)
             yield path
         finally:
             self._remove_checkout(note)
@@ -231,7 +246,7 @@ class State:
         if content is None:
             return
         path = Path(content["path"])
-        self.repo.git(*NO_HOOKS, "worktree", "remove", "--force", "--force", str(path), ok=False)
+        self.repo.git(*IN_TEMPORARY, "worktree", "remove", "--force", "--force", str(path), ok=False)
         shutil.rmtree(path, ignore_errors=True)
         # Never `git worktree prune`: it also forgets the owner's worktrees on a detached disk.
         shutil.rmtree(self.repo.common / "worktrees" / path.name, ignore_errors=True)

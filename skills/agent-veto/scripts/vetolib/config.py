@@ -1,6 +1,7 @@
 """The settings in .shared_agent/config.toml (handbook appendix A), and its path patterns."""
 
 import re
+import sys
 import tomllib
 from dataclasses import dataclass
 
@@ -43,7 +44,7 @@ def _texts(value):
 
 
 def _minutes(value):
-    return type(value) in (int, float) and value > 0
+    return type(value) in (int, float) and 0 < value <= sys.float_info.max  # not inf, not nan
 
 
 def _tables(value):
@@ -53,7 +54,7 @@ def _tables(value):
 _SETTINGS = {
     "base": (_text, "a branch name"),
     "test": (_texts, "a list of commands, [] if there are no tests"),
-    "test_minutes": (_minutes, "a number above 0"),
+    "test_minutes": (_minutes, "a finite number above 0"),
     "language": (_text, "the name of a language"),
     "writers": (_tables, "one or more [[writers]] tables"),
     "advisers": (_tables, "one or more [[advisers]] tables"),

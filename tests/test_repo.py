@@ -93,6 +93,18 @@ class Finding(helpers.TestCase):
         said = repo.git("var", "GIT_AUTHOR_IDENT", env={"GIT_AUTHOR_NAME": "Somebody"})
         self.assertTrue(said.startswith("Somebody "))
 
+    def test_a_branch_is_found_by_its_exact_name_only(self):
+        project = self.project()
+        first = project.rev()
+        tip = project.work("team/login", {"a.txt": "a"})
+        project.git("tag", "release", first)
+        repo = project.repo()
+        self.assertEqual(repo.branch_tip("team/login"), tip)
+        self.assertEqual(repo.branch_tip("main"), first)
+        for name in ("team/login~0", "main~0", "main^", "release", "refs/heads/main", "heads/main",
+                     "team", "HEAD", first, ""):
+            self.assertIsNone(repo.branch_tip(name), name)
+
     def test_rev_and_is_ancestor(self):
         project = self.project()
         old = project.rev()
@@ -125,6 +137,13 @@ class MovingMain(helpers.TestCase):
         self.assertEqual(self.project_.rev(), new)
         self.assertEqual((self.project_.root / "new.txt").read_text(), "new\n")
         self.assertEqual((self.project_.root / "a.txt").read_text(), "my unsaved work\n")
+
+    def test_a_project_that_squashes_merges_by_default(self):
+        new = self.approved({"new.txt": "new\n"})
+        self.project_.git("config", "branch.main.mergeoptions", "--squash")
+        self.project_.repo().fast_forward(self.old, new)
+        self.assertEqual(self.project_.rev(), new)
+        self.assertEqual(self.project_.git("status", "--porcelain"), "")
 
     def test_when_it_is_checked_out_nowhere(self):
         new = self.approved({"new.txt": "new\n"})
@@ -270,6 +289,83 @@ class Combining(helpers.TestCase):
             hook.chmod(0o755)
         self.assertEqual(self.combine("x", "y"), [[], ["price.txt"]])  # merged, and a merge undone
         self.assertFalse(ran.exists())
+
+
+class LeftByARefusedMerge(helpers.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.project_ = self.project({"a.txt": "a\n"})
+        self.tip = self.project_.work("team/login", {"a.txt": "changed\n", "new.txt": "new\n"})
+
+    def left(self):
+        repo = self.project_.repo()
+        return repo.left_by_merge(repo.home())
+
+    def refused(self, name="team/login"):
+        done = self.project_.git("merge", "--quiet", "--ff-only", name, check=False)
+        self.assertIn("agent-veto:", done.stderr)
+        self.assertTrue((self.project_.root / "new.txt").exists())
+
+    def test_names_the_branch_and_changes_nothing(self):
+        self.refused()
+        index = self.project_.root / ".git" / "index"
+        before = (index.read_bytes(), self.project_.git("count-objects", "-v"), self.project_.rev())
+        self.assertEqual(self.left(), ("team/login", self.tip))
+        self.assertEqual((index.read_bytes(), self.project_.git("count-objects", "-v"), self.project_.rev()),
+                         before)
+
+    def test_a_remote_branch_too(self):
+        self.project_.git("update-ref", "refs/remotes/origin/main", self.tip)
+        self.project_.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.project_.git("worktree", "remove", "--force", self.project_.worktree("team/login"))
+        self.project_.git("branch", "-D", "team/login")
+        self.refused("origin/main")
+        self.assertEqual(self.left(), ("origin/main", self.tip))
+
+    def test_nothing_when_the_index_is_the_owners_own(self):
+        self.project_.git("branch", "empty", self.project_.git(
+            "commit-tree", "-p", "main", "-m", "nothing", "main^{tree}"))
+        self.assertIsNone(self.left())  # clean, although "empty" holds the same files as the index
+        self.refused()
+        self.project_.git("add", "--", self.project_.write("mine.txt", "mine\n"))
+        self.assertIsNone(self.left())  # more than the branch brought
+
+    def test_nothing_once_the_branch_is_in(self):
+        self.project_.unguarded("merge", "--quiet", "--ff-only", "team/login")
+        self.project_.unguarded("add", "--", self.project_.write("later.txt", "later\n"))
+        self.project_.unguarded("commit", "--quiet", "-m", "later")
+        self.project_.git("read-tree", "team/login")  # the index goes back to what the branch holds
+        self.assertIsNone(self.left())
+
+    def test_nothing_while_files_are_unmerged(self):
+        self.project_.unguarded("commit", "--quiet", "--allow-empty", "-m", "on")
+        self.project_.write("a.txt", "mine\n")
+        self.project_.unguarded("commit", "--quiet", "-am", "mine")
+        self.assertEqual(self.project_.git("merge", "team/login", check=False).returncode, 1)
+        self.assertIsNone(self.left())
+
+    def test_no_checkout_of_main(self):
+        self.project_.git("checkout", "--quiet", "-b", "elsewhere")
+        self.assertIsNone(self.left())
+
+
+class Runner(helpers.TestCase):
+    """tests/run.py itself."""
+
+    def refused(self, content, mode):
+        git = self.folder / "git"
+        git.write_text(content)
+        git.chmod(mode)
+        done = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("run.py")),
+                               "--git", str(self.folder), "test_config.py"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("cannot be run", done.stderr)
+        self.assertEqual(done.stdout, "")
+
+    def test_a_git_that_cannot_be_run_stops_it(self):
+        self.refused("#!/bin/sh\necho git version 9.9.9\n", 0o644)  # not executable
+        self.refused("#!/no/such/interpreter\n", 0o755)
+        self.refused("#!/bin/sh\nexit 1\n", 0o755)
 
 
 FAKE_MODULE = """

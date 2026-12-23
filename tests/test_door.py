@@ -8,7 +8,7 @@ from unittest import mock
 
 import helpers
 from vetolib import door
-from vetolib.repo import Attention
+from vetolib.repo import Attention, Unforeseen
 
 # Move main and lose power before anything is recorded.
 CUT = """
@@ -39,7 +39,7 @@ class Door(helpers.TestCase):
     def test_restores_a_missing_old_damaged_or_dead_hook(self):
         older = b"#!/bin/sh\n# agent-veto: an older rule\nexit 0\n"
         for harm in (self.hook.unlink, lambda: self.hook.write_bytes(older),
-                     lambda: self.hook.write_bytes(b""), lambda: self.hook.write_bytes(door.HOOK[:100]),
+                     lambda: self.hook.write_bytes(door.HOOK[:100]),
                      lambda: self.hook.write_bytes(door.HOOK.replace(b"\n", b"\r\n")),
                      lambda: self.hook.chmod(0o644)):
             harm()
@@ -159,6 +159,15 @@ class Door(helpers.TestCase):
         with self.assertRaisesRegex(Attention, "something else"):
             door.hook_places(repo)
 
+    def test_one_hooks_folder_under_two_names_counts_once(self):
+        linked = self.project_.worktree("login")
+        self.project_.git("config", "core.hooksPath", "githooks")
+        (self.project_.root / "githooks").mkdir()
+        os.symlink(self.project_.root / "githooks", linked / "githooks")
+        place = self.project_.root / "githooks" / "reference-transaction"
+        self.assertEqual(door.hook_places(self.project_.repo()), [place])
+        self.assertEqual(self.check(), [place])
+
     def test_what_may_be_written(self):
         linked = self.project_.worktree("login")
         nested = self.project_.root / ".worktrees" / "inner"
@@ -175,9 +184,13 @@ class Door(helpers.TestCase):
         self.assertTrue(door.is_ours(self.hook))
         self.hook.write_bytes(b"#!/bin/sh\n# agent-veto: an older rule\n")
         self.assertTrue(door.is_ours(self.hook))
-        for other in (b"#!/bin/sh\necho mine\n", b"#!/bin/sh\nexec veto # agent-veto\n"):
+        for other in (b"#!/bin/sh\necho mine\n", b"#!/bin/sh\nexec veto # agent-veto\n",
+                      b"", b"#!/bin/sh\n", door.HOOK.split(b"# agent-veto")[0]):
             self.hook.write_bytes(other)
-            self.assertFalse(door.is_ours(self.hook))
+            self.assertFalse(door.is_ours(self.hook), other)
+            with self.assertRaisesRegex(Attention, "not veto's"):
+                self.check()
+            self.assertEqual(self.hook.read_bytes(), other)
         door.install_hook(self.hook)
         self.assertEqual(self.check(), [])
         self.assertFalse(door.is_ours(self.hook.with_name("absent")))
@@ -345,6 +358,25 @@ class Land(helpers.TestCase):
         with self.assertRaises(Attention):
             door.land(self.repo, self.state, self.was, self.new, ["login"], True)
         self.assertEqual((self.project_.rev(), self.state.entries()[-1]["kind"]), (self.was, "init"))
+
+    def test_a_move_that_git_only_said_it_made(self):
+        with self.assertRaises(Unforeseen) as caught:
+            door.land(self.repo, self.state, self.was, self.new, ["login"], True, move=lambda old, new: None)
+        self.assertNotIsInstance(caught.exception, Attention)
+        self.assertIn(self.new, str(caught.exception))
+        self.assertEqual((self.project_.rev(), self.state.entries()[-1]["kind"]), (self.was, "init"))
+
+    def test_a_move_that_was_made_and_then_overtaken_is_recorded(self):
+        def move(old, new):
+            self.repo.fast_forward(old, new)
+            self.project_.unguarded("commit", "--quiet", "--allow-empty", "-m", "slipped in")
+
+        entry = door.land(self.repo, self.state, self.was, self.new, ["login"], True, move=move)
+        self.assertEqual((entry["kind"], entry["main"], self.state.entries()[-1]), ("in", self.new, entry))
+        with self.assertRaises(door.Outside) as caught:
+            door.settle(self.repo, self.state)
+        self.assertEqual((caught.exception.was, [title for _, title in caught.exception.commits]),
+                         (self.new, ["slipped in"]))
 
     def test_another_way_to_move(self):
         def move(old, new):
