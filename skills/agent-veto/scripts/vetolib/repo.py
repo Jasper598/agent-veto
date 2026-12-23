@@ -1,0 +1,237 @@
+"""Every call to Git, and the few facts about a repository that all commands share."""
+
+import contextlib
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import NamedTuple
+
+MINIMUM_GIT = (2, 29)
+
+
+class Attention(Exception):
+    """Somebody has to act and no change is to blame. veto.py prints it and exits 2."""
+
+
+class GitError(Attention):
+    """A Git command failed. `returncode` and `stderr` are what Git gave back."""
+
+    def __init__(self, args, returncode, stderr, stdout=""):
+        self.returncode = returncode
+        self.stderr = stderr
+        said = "\n".join(part.strip() for part in (stderr, stdout) if part.strip())
+        super().__init__("git %s failed (exit %d):\n%s" % (" ".join(args), returncode, said))
+
+
+class Worktree(NamedTuple):
+    """One entry of `git worktree list`: its path, HEAD commit and branch (short name or None)."""
+
+    path: Path
+    head: "str | None"
+    branch: "str | None"
+    bare: bool = False
+
+    @property
+    def exists(self):
+        """False when the folder is gone, for example because its disk is not attached."""
+        return (self.path / ".git").exists()
+
+
+def _environment():
+    """A copy of the environment in which Git sees the repository we name and nothing else.
+
+    veto may be started from a Git alias or hook, which passes GIT_DIR and friends on.
+    """
+    env = dict(os.environ)
+    try:
+        listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True)
+    except FileNotFoundError:
+        raise Attention("git is not installed or not on PATH") from None
+    for name in os.fsdecode(listed.stdout).split():
+        env.pop(name, None)
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_EDITOR="true", LC_ALL="C", GIT_NO_REPLACE_OBJECTS="1")
+    return env
+
+
+class Repo:
+    """A repository, found from any folder inside its main or a linked worktree.
+
+    Attributes:
+        root: Path of the main worktree.
+        common: Path of the common Git directory, shared by all worktrees.
+        base: name of the protected branch ("main"), or None when veto is not installed.
+    """
+
+    def __init__(self, path="."):
+        """Raises Attention when `path` is not in a usable repository or Git is older than 2.29."""
+        path = Path(path).resolve()
+        if not path.is_dir():
+            raise Attention("%s is not a directory" % path)
+        self.root = path
+        self.env = _environment()
+        self._check_version()
+        git_dir, common = (Path(os.path.realpath(path / line)) for line in
+                           self.git("rev-parse", "--git-dir", "--git-common-dir").split("\n"))
+        self.common = common
+        first = self._list_worktrees()[0]
+        if first.bare:
+            raise Attention("%s is a bare repository; veto needs a main worktree" % common)
+        self.root = first.path
+        if git_dir == common:
+            # Right also for submodules, where the list names the Git directory instead.
+            top = self.git("rev-parse", "--show-toplevel", cwd=path, ok=False)
+            if top.returncode == 0:
+                self.root = Path(top.stdout.rstrip("\n"))
+        configured = self.git("config", "--get", "agent-veto.base", ok=False)
+        if configured.returncode not in (0, 1):
+            raise GitError(("config", "--get", "agent-veto.base"), configured.returncode, configured.stderr)
+        self.base = configured.stdout.rstrip("\n") or None
+
+    def _check_version(self):
+        found = self.git("version")
+        number = re.search(r"(\d+)\.(\d+)", found)
+        if not number or (int(number[1]), int(number[2])) < MINIMUM_GIT:
+            raise Attention("veto needs Git %d.%d or newer, found: %s" % (MINIMUM_GIT + (found,)))
+
+    def git(self, *args, cwd=None, ok=True, input=None, env=None):
+        """Run Git without a terminal and without the caller's GIT_DIR and the like.
+
+        Args:
+            args: the arguments after "git".
+            cwd: folder to run in; the main worktree by default.
+            ok: True means the command must succeed.
+            input: text for standard input, which is closed otherwise.
+            env: extra environment variables.
+
+        Returns:
+            With ok=True, standard output without its final newlines. With ok=False, a
+            subprocess.CompletedProcess whose stdout and stderr are str, whatever the exit code.
+            File names that are not UTF-8 survive the round trip (surrogateescape).
+
+        Raises:
+            GitError: the command failed and ok is True.
+        """
+        options = {"input": os.fsencode(input)} if input is not None else {"stdin": subprocess.DEVNULL}
+        done = subprocess.run(["git", *args], cwd=cwd or self.root, capture_output=True,
+                              env={**self.env, **(env or {})}, **options)
+        done.stdout, done.stderr = os.fsdecode(done.stdout), os.fsdecode(done.stderr)
+        if not ok:
+            return done
+        if done.returncode:
+            raise GitError(args, done.returncode, done.stderr, done.stdout)
+        return done.stdout.rstrip("\n")
+
+    @contextlib.contextmanager
+    def stream(self, *args):
+        """Context manager giving Git's standard output as a binary file, for long output.
+
+        Read it to the end inside the block. Raises GitError on leaving the block if Git failed.
+        """
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(["git", *args], cwd=self.root, env=self.env,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+            try:
+                yield process.stdout
+            except BaseException:
+                process.kill()
+                raise
+            finally:
+                process.stdout.close()
+                process.wait()
+            if process.returncode:
+                errors.seek(0)
+                raise GitError(args, process.returncode, os.fsdecode(errors.read()))
+
+    def rev(self, name):
+        """The full id of the commit `name` points to, or None if there is no such commit.
+
+        Pass "refs/heads/<branch>" for a branch, so that a tag of the same name cannot stand in.
+        """
+        found = self.git("rev-parse", "-q", "--verify", name + "^{commit}", ok=False)
+        return found.stdout.rstrip("\n") if found.returncode == 0 else None
+
+    def is_ancestor(self, a, b):
+        """True if commit `a` is `b` or one of its ancestors. Raises GitError if either is unknown."""
+        done = self.git("merge-base", "--is-ancestor", a, b, ok=False)
+        if done.returncode not in (0, 1):
+            raise GitError(("merge-base", "--is-ancestor", a, b), done.returncode, done.stderr)
+        return done.returncode == 0
+
+    def _list_worktrees(self):
+        found = []
+        for block in self.git("worktree", "list", "--porcelain").split("\n\n"):
+            fields = dict(line.partition(" ")[::2] for line in block.split("\n"))
+            if "worktree" in fields:
+                branch = fields.get("branch")
+                found.append(Worktree(Path(fields["worktree"]), fields.get("HEAD"),
+                                      branch[len("refs/heads/"):] if branch else None, "bare" in fields))
+        return found
+
+    def worktrees(self):
+        """All worktrees as Worktree tuples, the main one first, including ones that are missing."""
+        found = self._list_worktrees()
+        found[0] = found[0]._replace(path=self.root)
+        return found
+
+    def home(self):
+        """The path of the worktree that has the base branch checked out, or None.
+
+        The path is given even if that folder is missing at the moment.
+        """
+        if self.base is None:
+            return None
+        return next((w.path for w in self.worktrees() if w.branch == self.base), None)
+
+    def fast_forward(self, old, new):
+        """Move the base branch from commit `old` forward to commit `new`.
+
+        In the worktree that has it checked out this is a fast-forward merge that refuses to
+        overwrite anything of the owner's: edited, untracked or ignored files. When it is checked
+        out nowhere, only the ref moves. The door (hooks/reference-transaction) still applies.
+
+        Raises:
+            Attention: the branch is no longer at `old`, `new` does not follow it, its worktree is
+                missing, or Git refuses; the message carries the files Git names.
+        """
+        ref = "refs/heads/%s" % self.base
+        if self.rev(ref) != old or not self.is_ancestor(old, new):
+            raise Attention("cannot move %s: it is not at %s any more, or %s does not follow it"
+                            % (self.base, old, new))
+        home = self.home()
+        if home is None:
+            self.git("update-ref", "-m", "agent-veto", ref, new, old)
+            return
+        if not (home / ".git").exists():
+            raise Attention("%s is checked out at %s, which is not there. Reconnect it, or remove "
+                            "that worktree" % (self.base, home))
+        self.git("-c", "core.quotePath=false", "merge", "--quiet", "--no-stat", "--ff-only",
+                 "--no-overwrite-ignore", "--no-autostash", new, cwd=home)
+
+    def combine(self, checkout, branch, commit):
+        """Merge `commit` of `branch` into the detached HEAD of the temporary `checkout`.
+
+        The merge commit is titled "<title of commit> (<branch>)". HEAD stays where it was if the
+        commit is already in it.
+
+        Returns:
+            [] when merged. Otherwise the names of the conflicting files; the merge is undone.
+
+        Raises:
+            Attention: Git could not merge and there is no conflicting file, which is a matter
+                of this computer (a broken setting, a hook, no identity), not of the change.
+        """
+        subject = self.git("log", "-1", "--no-show-signature", "--format=%s", commit)
+        args = ("-c", "rerere.enabled=false", "merge", "--quiet", "--no-ff", "--no-verify", "--no-log",
+                "-m", "%s (%s)" % (subject, branch), commit)
+        done = self.git(*args, cwd=checkout, ok=False)
+        if done.returncode == 0:
+            return []
+        unmerged = self.git("diff", "--name-only", "--diff-filter=U", "-z", cwd=checkout)
+        files = [name for name in unmerged.split("\0") if name]
+        if not files:
+            raise GitError(args, done.returncode, done.stderr, done.stdout)
+        self.git("merge", "--abort", cwd=checkout)
+        return files

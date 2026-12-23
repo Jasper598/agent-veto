@@ -1,0 +1,328 @@
+"""vetolib/repo.py, and the entry point scripts/veto.py."""
+
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import helpers
+from vetolib.repo import Attention, GitError, Repo
+
+
+class Finding(helpers.TestCase):
+    def test_main_worktree_from_a_subfolder_and_from_a_linked_worktree(self):
+        project = self.project()
+        linked = project.worktree("login")
+        project.write("src/deep/a.txt", "a")
+        for start in (project.root, project.root / "src" / "deep", linked, project.root / ".git"):
+            repo = Repo(start)
+            self.assertEqual((repo.root, repo.common, repo.base),
+                             (project.root, project.root / ".git", "main"), start)
+        self.assertEqual(Repo(linked).worktrees()[0].path, project.root)
+
+    def test_repository_without_veto_has_no_base(self):
+        repo = self.project(door=False).repo()
+        self.assertIsNone(repo.base)
+        self.assertIsNone(repo.home())
+
+    def test_outside_a_repository(self):
+        with self.assertRaisesRegex(GitError, "not a git repository"):
+            Repo(self.folder)
+        with self.assertRaisesRegex(Attention, "not a directory"):
+            Repo(self.folder / "nowhere")
+
+    def test_git_variables_from_an_alias_or_hook_are_ignored(self):
+        project, other = self.project(), self.project()
+        outside = {"GIT_DIR": str(other.root / ".git"), "GIT_WORK_TREE": str(other.root),
+                   "GIT_INDEX_FILE": str(self.folder / "index"), "GIT_CONFIG_PARAMETERS": "'agent-veto.base=x'"}
+        with mock.patch.dict(os.environ, outside):
+            repo = project.repo()
+            self.assertEqual((repo.root, repo.base), (project.root, "main"))
+            self.assertEqual(repo.git("status", "--porcelain"), "")
+
+    def test_replace_objects_are_ignored(self):
+        project = self.project()
+        first = project.rev()
+        project.unguarded("commit", "--quiet", "--allow-empty", "-m", "real")
+        second = project.rev()
+        project.git("replace", second, first)
+        self.assertEqual(project.repo().git("log", "-1", "--format=%s", second), "real")
+
+    def test_a_failing_command_says_what_git_said(self):
+        repo = self.project().repo()
+        with self.assertRaises(Attention) as caught:
+            repo.git("checkout", "no-such-branch")
+        self.assertIn("git checkout no-such-branch", str(caught.exception))
+        self.assertIn("did not match", caught.exception.stderr)
+        self.assertEqual(repo.git("checkout", "no-such-branch", ok=False).returncode, 1)
+
+    def test_input_and_extra_environment(self):
+        repo = self.project().repo()
+        blob = repo.git("hash-object", "-w", "--stdin", input="hello\n")
+        self.assertEqual(repo.git("cat-file", "blob", blob), "hello")
+        said = repo.git("var", "GIT_AUTHOR_IDENT", env={"GIT_AUTHOR_NAME": "Somebody"})
+        self.assertTrue(said.startswith("Somebody "))
+
+    def test_rev_and_is_ancestor(self):
+        project = self.project()
+        old = project.rev()
+        new = project.work("login", {"a.txt": "a"})
+        repo = project.repo()
+        self.assertEqual(repo.rev("refs/heads/login"), new)
+        self.assertIsNone(repo.rev("refs/heads/nothing"))
+        self.assertTrue(repo.is_ancestor(old, new))
+        self.assertFalse(repo.is_ancestor(new, old))
+        with self.assertRaises(GitError):
+            repo.is_ancestor("0" * len(old), new)
+
+
+class MovingMain(helpers.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.project_ = self.project({"a.txt": "a\n", ".gitignore": "*.local\nbuild/\n"})
+        self.old = self.project_.rev()
+
+    def approved(self, files):
+        project = self.project_
+        new = project.work("change", files)
+        project.state().approve(self.old, new)
+        return new
+
+    def test_in_the_checkout_that_has_it(self):
+        new = self.approved({"new.txt": "new\n"})
+        self.project_.write("a.txt", "my unsaved work\n")
+        self.project_.repo().fast_forward(self.old, new)
+        self.assertEqual(self.project_.rev(), new)
+        self.assertEqual((self.project_.root / "new.txt").read_text(), "new\n")
+        self.assertEqual((self.project_.root / "a.txt").read_text(), "my unsaved work\n")
+
+    def test_when_it_is_checked_out_nowhere(self):
+        new = self.approved({"new.txt": "new\n"})
+        self.project_.git("checkout", "--quiet", "-b", "elsewhere")
+        repo = self.project_.repo()
+        self.assertIsNone(repo.home())
+        repo.fast_forward(self.old, new)
+        self.assertEqual(self.project_.rev(), new)
+        self.assertFalse((self.project_.root / "new.txt").exists())
+
+    def test_in_a_linked_worktree_that_has_it(self):
+        new = self.approved({"new.txt": "new\n"})
+        self.project_.git("checkout", "--quiet", "-b", "elsewhere")
+        linked = self.folder / "main here"
+        self.project_.git("worktree", "add", "--quiet", linked, "main")
+        repo = self.project_.repo()
+        self.assertEqual(repo.home(), linked)
+        repo.fast_forward(self.old, new)
+        self.assertEqual((linked / "new.txt").read_text(), "new\n")
+
+    def test_a_missing_checkout_of_main_is_not_moved_behind_its_back(self):
+        new = self.approved({"new.txt": "new\n"})
+        self.project_.git("checkout", "--quiet", "-b", "elsewhere")
+        linked = self.folder / "on a disk"
+        self.project_.git("worktree", "add", "--quiet", linked, "main")
+        linked.rename(self.folder / "unplugged")
+        with self.assertRaisesRegex(Attention, "not there"):
+            self.project_.repo().fast_forward(self.old, new)
+        self.assertEqual(self.project_.rev(), self.old)
+
+    def refused(self, path, mine, incoming):
+        """The owner has `mine` at `path`; the change brings `incoming`. Nothing may happen."""
+        new = self.approved(incoming)
+        target = self.project_.write(path, mine)
+        with self.assertRaises(Attention) as caught:
+            self.project_.repo().fast_forward(self.old, new)
+        self.assertEqual(target.read_text(), mine)
+        self.assertEqual(self.project_.rev(), self.old)
+        return str(caught.exception)
+
+    def test_an_ignored_file_is_not_overwritten(self):
+        said = self.refused("设置.local", "MINE", {"设置.local": "theirs"})
+        self.assertIn("设置.local", said)
+
+    def test_an_untracked_file_is_not_overwritten(self):
+        self.assertIn("notes.txt", self.refused("notes.txt", "MINE", {"notes.txt": "theirs"}))
+
+    def test_an_ignored_folder_is_not_replaced_by_a_file(self):
+        self.assertIn("build", self.refused("build/keep", "MINE", {"build": "a file now"}))
+
+    def test_edits_in_the_way_are_kept_even_with_autostash_on(self):
+        self.project_.git("config", "merge.autoStash", "true")
+        self.assertIn("a.txt", self.refused("a.txt", "MINE\n", {"a.txt": "theirs\n"}))
+        self.assertEqual(self.project_.git("stash", "list"), "")
+
+    def test_only_forward_from_where_it_is(self):
+        new = self.approved({"new.txt": "new\n"})
+        repo = self.project_.repo()
+        with self.assertRaisesRegex(Attention, "any more"):
+            repo.fast_forward(new, new)
+        other = self.project_.work("other", {"o.txt": "o"}, at=self.old)
+        repo.fast_forward(self.old, new)
+        with self.assertRaisesRegex(Attention, "does not follow"):
+            repo.fast_forward(new, other)
+
+    def test_without_an_approval_git_refuses(self):
+        new = self.project_.work("change", {"new.txt": "new\n"})
+        self.project_.git("checkout", "--quiet", "-b", "elsewhere")
+        with self.assertRaisesRegex(Attention, "agent-veto: no approval"):
+            self.project_.repo().fast_forward(self.old, new)
+
+
+class Combining(helpers.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.project_ = self.project({"price.txt": "100\n"})
+
+    def combine(self, *branches, check=None):
+        repo, state = self.project_.repo(), self.project_.state()
+        with state.temporary_checkout(repo.rev("refs/heads/main"), "merge") as checkout:
+            results = [repo.combine(checkout, name, repo.rev("refs/heads/" + name)) for name in branches]
+            if check:
+                check(repo, checkout)
+        return results
+
+    def test_a_merge_commit_named_after_the_branch(self):
+        self.project_.work("login", {"a.txt": "a"}, "Add the login page")
+
+        def check(repo, checkout):
+            self.assertEqual(repo.git("log", "-1", "--format=%s", cwd=checkout), "Add the login page (login)")
+            self.assertEqual(len(repo.git("log", "-1", "--format=%P", cwd=checkout).split()), 2)
+
+        self.assertEqual(self.combine("login", check=check), [[]])
+
+    def test_a_commit_already_there_adds_nothing(self):
+        self.project_.git("branch", "old")
+
+        def check(repo, checkout):
+            self.assertEqual(repo.git("rev-parse", "HEAD", cwd=checkout), repo.rev("refs/heads/main"))
+
+        self.assertEqual(self.combine("old", check=check), [[]])
+
+    def test_a_conflict_names_the_files_and_is_undone(self):
+        self.project_.git("config", "rerere.enabled", "true")
+        self.project_.git("config", "rerere.autoUpdate", "true")
+        self.project_.work("x", {"price.txt": "99\n", "价格 表.txt": "x\n"})
+        self.project_.work("y", {"price.txt": "98\n", "价格 表.txt": "y\n"})
+        self.project_.work("z", {"z.txt": "z"})
+
+        def check(repo, checkout):
+            self.assertEqual(repo.git("status", "--porcelain", cwd=checkout), "")
+
+        for _ in range(2):  # the second time rerere knows the conflict
+            x, y, z = self.combine("x", "y", "z", check=check)
+            self.assertEqual((x, sorted(y), z), ([], ["price.txt", "价格 表.txt"], []))
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux takes such file names")
+    def test_a_conflicting_file_name_that_is_not_utf8(self):
+        name = os.fsdecode(b"caf\xe9.txt")
+        self.project_.work("x", {name: "x\n"})
+        self.project_.work("y", {name: "y\n"})
+        self.assertEqual(self.combine("x", "y"), [[], [name]])
+
+    def test_git_that_cannot_merge_is_not_a_conflict(self):
+        self.project_.work("x", {"a.txt": "a"})
+        self.project_.git("config", "merge.conflictStyle", "no-such-style")
+        with self.assertRaises(Attention):
+            self.combine("x")
+
+    def test_a_strict_commit_message_hook_does_not_matter(self):
+        self.project_.work("x", {"a.txt": "a"})
+        for name in ("commit-msg", "pre-merge-commit"):
+            hook = self.project_.write(".git/hooks/" + name, "#!/bin/sh\nexit 1\n")
+            hook.chmod(0o755)
+        self.assertEqual(self.combine("x"), [[]])
+
+
+FAKE_MODULE = """
+from vetolib.repo import Attention
+
+def run(repo, args):
+    what = getattr(args, "branches", None) or ["ok"]
+    print(args.command, repo.base, sorted((k, v) for k, v in vars(args).items() if k != "repository"))
+    if what[0] == "crash":
+        raise RuntimeError("something nobody expected")
+    if what[0] == "attention":
+        raise Attention("the owner has to answer")
+    return {"ok": 0, "back": 1, "nothing": None, "seven": 7}[what[0]]
+"""
+
+
+class CommandLine(helpers.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.skill = self.folder / "skill copy"
+        shutil.copytree(helpers.SKILL, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("install", "merge", "allow", "status"):
+            (self.skill / "scripts" / "vetolib" / (name + ".py")).write_text(FAKE_MODULE)
+
+    def test_exit_codes(self):
+        project = self.project()
+        for what, code, said in (("ok", 0, ""), ("back", 1, ""), ("attention", 2, "the owner has to answer"),
+                                 ("crash", 2, "Traceback"), ("nothing", 2, "returned None"),
+                                 ("seven", 2, "returned 7")):
+            done = project.veto("merge", what, skill=self.skill)
+            self.assertEqual(done.returncode, code, what + done.stderr)
+            self.assertIn(said, done.stderr)
+
+    def test_each_command_reaches_its_module(self):
+        project = self.project()
+        for args, seen in ((("init",), "('yes', False)"), (("uninstall", "--yes"), "('yes', True)"),
+                           (("status",), "status main"), (("merge",), "('branches', [])"),
+                           (("allow", "--said", "yes"), "('branch', None)"),
+                           (("allow", "login", "--item", "7"), "('item', '7'), ('said', None)")):
+            done = self.project().veto("-C", project.root, *args, skill=self.skill)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(seen, done.stdout)
+
+    def test_wrong_arguments_are_exit_2(self):
+        project = self.project()
+        for args in ((), ("allow",), ("allow", "--item", "1", "--said", "x"), ("merge", "--yes")):
+            self.assertEqual(project.veto(*args, skill=self.skill).returncode, 2, args)
+
+    def test_every_command_but_init_and_uninstall_checks_the_door_first(self):
+        project = self.project(door=False)
+        for args in (("status",), ("merge",), ("allow", "--said", "x")):
+            done = project.veto(*args, skill=self.skill)
+            self.assertEqual((done.returncode, done.stdout), (2, ""))
+            self.assertIn("veto init", done.stderr)
+        for args in (("init",), ("uninstall",)):
+            self.assertEqual(project.veto(*args, skill=self.skill).returncode, 0)
+        project = self.project()
+        hook = project.root / ".git" / "hooks" / "reference-transaction"
+        hook.unlink()
+        self.assertEqual(project.veto("status", skill=self.skill).returncode, 0)
+        self.assertTrue(hook.exists())
+
+    def test_nothing_is_left_behind(self):
+        project = self.project()
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        done = subprocess.run([sys.executable, str(self.skill / "scripts" / "veto.py"), "status"],
+                              cwd=project.root, env=env, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(list(self.skill.rglob("__pycache__")), [])
+        self.assertEqual(project.git("status", "--porcelain", "--ignored"), "")
+
+    def test_old_git_is_exit_2(self):
+        project = self.project()
+        fake = self.folder / "old"
+        fake.mkdir()
+        (fake / "git").write_text('#!/bin/sh\n[ "$1" = version ] && echo "git version 2.28.0"\nexit 0\n')
+        (fake / "git").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": "%s%s%s" % (fake, os.pathsep, os.environ["PATH"])}):
+            done = project.veto("status", skill=self.skill)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("Git 2.29 or newer", done.stderr)
+
+    def test_old_python_is_told_so(self):
+        code = ("import runpy, sys; sys.version_info = (3, 10, 4); "
+                "runpy.run_path(sys.argv[1], run_name='__main__')")
+        done = subprocess.run([sys.executable, "-c", code, str(helpers.SKILL / "scripts" / "veto.py"), "status"],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(done.stderr, "veto needs Python 3.11 or newer, and this is Python 3.10.\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

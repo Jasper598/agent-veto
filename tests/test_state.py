@@ -1,0 +1,249 @@
+"""vetolib/state.py: the record, approvals, the queue, temporary checkouts and the lock."""
+
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+import helpers
+from vetolib.repo import Attention
+
+WRITER = """
+import sys
+from vetolib.repo import Repo
+from vetolib.state import State
+state = State(Repo(sys.argv[1]))
+sys.stdin.read()  # start together
+for number in range(150):
+    state.append("note", who=sys.argv[2], number=number, padding="x" * 9000)
+    state.hand_in("shared", "1" * 40)
+    state.hand_in(sys.argv[2] + str(number % 5), "2" * 40)
+"""
+
+# Enter a temporary checkout and lose power inside it.
+DIES = """
+import os, sys
+from vetolib.repo import Repo
+from vetolib.state import State
+repo = Repo(sys.argv[1])
+with State(repo).temporary_checkout(repo.rev("HEAD"), sys.argv[2]) as path:
+    print(path, flush=True)
+    os._exit(9)
+"""
+
+# Hold the lock until standard input closes.
+HOLDS = """
+import sys
+from vetolib.repo import Repo
+from vetolib.state import State
+with State(Repo(sys.argv[1])).lock() as held:
+    print(held, flush=True)
+    sys.stdin.read()
+"""
+
+
+class Record(helpers.TestCase):
+    def test_four_processes_writing_at_once_break_no_line(self):
+        project = self.project()
+        writers = [helpers.python(WRITER, project.root, name) for name in "abcd"]
+        for writer in writers:
+            writer.stdin.close()
+        for code, _, err in map(helpers.finish, writers):
+            self.assertEqual(code, 0, err)
+        lines = (project.root / ".git/agent-veto/log.jsonl").read_bytes().splitlines()
+        notes = [json.loads(line) for line in lines][1:]  # the first is init
+        self.assertEqual(sorted((n["who"], n["number"]) for n in notes),
+                         [(who, number) for who in "abcd" for number in range(150)])
+        waiting = project.state().waiting()
+        self.assertEqual(sorted(e["branch"] for e in waiting),
+                         ["a0", "a1", "a2", "a3", "a4", "b0", "b1", "b2", "b3", "b4",
+                          "c0", "c1", "c2", "c3", "c4", "d0", "d1", "d2", "d3", "d4", "shared"])
+        self.assertEqual(len(list((project.root / ".git/agent-veto/queue").glob("[!.]*"))), 21)
+
+    def test_half_a_line_from_a_power_cut(self):
+        project = self.project()
+        state = project.state()
+        state.append("one")
+        with open(project.root / ".git/agent-veto/log.jsonl", "ab") as file:
+            file.write(b'{"kind": "in", "ma')
+        self.assertEqual([e["kind"] for e in state.entries()], ["init", "one"])
+        state.append("two")
+        state.append("three", note="价格")
+        entries = project.state().entries()
+        self.assertEqual([e["kind"] for e in entries], ["init", "one", "two", "three"])
+        self.assertEqual(entries[-1]["note"], "价格")
+
+    def test_times_are_utc_to_the_microsecond_and_sort_as_text(self):
+        state = self.project().state()
+        times = [state.append("tick")["at"] for _ in range(50)]
+        for at in times:
+            self.assertRegex(at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$")
+        self.assertEqual(times, sorted(times))
+
+    def test_no_record_yet(self):
+        state = self.project(door=False).state()
+        self.assertEqual((state.entries(), state.waiting(), state.installed()), ([], [], None))
+        self.assertIsNone(state.approval("a", "b"))
+
+    def test_approvals_and_what_init_added(self):
+        project = self.project()
+        state = project.state()
+        state.approve("a" * 40, "b" * 40, branches=["login"], tested=True)
+        path = project.root / ".git/agent-veto/approvals" / ("a" * 40 + "-" + "b" * 40 + ".json")
+        content = json.loads(path.read_text())
+        self.assertEqual(content, state.approval("a" * 40, "b" * 40))
+        self.assertEqual((content["base"], content["commit"], content["branches"], content["tested"]),
+                         ("a" * 40, "b" * 40, ["login"], True))
+        state.save_installed({"files": ["x"]})
+        state.save_installed({"files": ["y"]})
+        self.assertEqual(state.installed(), {"files": ["y"]})
+
+
+class Queue(helpers.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.state = self.project().state()
+
+    def waiting(self):
+        return [(e["branch"], e["commit"]) for e in self.state.waiting()]
+
+    def test_the_same_draft_keeps_its_place(self):
+        first = self.state.hand_in("a", "1")
+        self.state.hand_in("b", "1")
+        self.assertEqual(self.state.hand_in("a", "1"), first)
+        self.assertEqual(self.waiting(), [("a", "1"), ("b", "1")])
+
+    def test_only_the_newest_draft_of_a_branch_and_waiting_changes_nothing(self):
+        self.state.hand_in("a", "1")
+        self.state.hand_in("b", "1")
+        self.state.hand_in("a", "2")
+        self.assertEqual(self.waiting(), [("b", "1"), ("a", "2")])
+        self.assertEqual(len(list((self.state.dir / "queue").glob("[!.]*"))), 3)
+
+    def test_drop_takes_older_drafts_and_leaves_newer_ones(self):
+        self.state.hand_in("a", "1")
+        self.state.hand_in("a", "2")
+        entry = self.state.waiting()[0]
+        self.state.hand_in("b", "1")
+        self.state.hand_in("a", "3")
+        self.state.drop(entry)
+        self.assertEqual(self.waiting(), [("b", "1"), ("a", "3")])
+        self.state.drop(self.state.waiting()[1])
+        self.assertEqual(self.waiting(), [("b", "1")])
+        self.assertEqual(len(list((self.state.dir / "queue").glob("[!.]*"))), 1)
+
+    def test_names_that_look_alike_stay_apart(self):
+        names = ["team/fix", "team%2Ffix", "team_fix", "Team/fix", "x" * 200]
+        for name in names:
+            self.state.hand_in(name, "1")
+        self.assertEqual(self.waiting(), [(name, "1") for name in names])
+        self.state.drop(self.state.waiting()[0])
+        self.assertEqual(self.waiting(), [(name, "1") for name in names[1:]])
+
+
+class Checkouts(helpers.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.project_ = self.project()
+        self.state = self.project_.state()
+
+    def notes(self):
+        folder = self.state.dir / "checkouts"
+        return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+    def registered(self):
+        """Names under <common>/worktrees."""
+        folder = self.project_.root / ".git/worktrees"
+        return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+    def die_inside(self, command):
+        code, out, err = helpers.finish(helpers.python(DIES, self.project_.root, command))
+        self.assertEqual(code, 9, err)
+        return Path(out.strip())
+
+    def test_made_in_the_temporary_folder_and_removed(self):
+        with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
+            self.assertEqual(path.parent, Path(tempfile.gettempdir()).resolve())
+            self.assertEqual((path / "readme.txt").read_text(), "base\n")
+            self.assertEqual(self.state.checkout_paths(), [path])
+            self.assertEqual(self.registered(), [path.name])
+        self.assertFalse(path.exists())
+        self.assertEqual((self.notes(), self.registered()), ([], []))
+
+    def test_written_down_before_it_is_made(self):
+        seen = self.folder / "seen"
+        hook = self.project_.write(".git/hooks/post-checkout",
+                                   '#!/bin/sh\ncat "$(git rev-parse --git-common-dir)"/agent-veto/'
+                                   'checkouts/merge-* > "%s"\n' % seen)
+        hook.chmod(0o755)
+        with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
+            self.assertEqual(json.loads(seen.read_text()), {"path": str(path)})
+
+    def test_removed_when_making_or_using_it_fails(self):
+        with self.assertRaises(Attention):
+            with self.state.temporary_checkout("0" * 40, "merge"):
+                pass
+        with self.assertRaises(KeyError):
+            with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
+                (path / "made by a test").write_text("x")
+                raise KeyError
+        self.assertEqual((self.notes(), self.registered(), path.exists()), ([], [], False))
+
+    def test_the_lock_clears_what_merge_and_allow_left(self):
+        left = [self.die_inside(command) for command in ("merge", "allow", "release")]
+        self.assertTrue(all(path.exists() for path in left))
+        with self.state.lock() as held:
+            self.assertTrue(held)
+        self.assertEqual([path.exists() for path in left], [False, False, True])
+        self.assertEqual(self.registered(), [left[2].name])
+        self.assertEqual([re.sub("-.*", "", name) for name in self.notes()], ["release"])
+
+    def test_a_cut_between_writing_down_and_making(self):
+        note = self.state.dir / "checkouts" / "merge-dead"
+        note.parent.mkdir(parents=True)
+        note.write_text(json.dumps({"path": str(helpers.TMP / "veto-dead")}))
+        self.state.sweep()
+        self.assertEqual(self.notes(), [])
+
+    def test_the_owners_worktrees_survive(self):
+        alike = helpers.TMP / "veto-0123456789abcdef"  # looks like ours, but is not on record
+        self.project_.git("worktree", "add", "--quiet", "-b", "notes", alike)
+        self.project_.write("draft.txt", "not saved yet", cwd=alike)
+        away = self.folder / "on a disk"
+        self.project_.git("worktree", "add", "--quiet", "-b", "disk", away)
+        away.rename(self.folder / "unplugged")
+        self.die_inside("merge")
+        self.state.sweep()
+        with self.state.temporary_checkout(self.project_.rev(), "merge"):
+            pass
+        (self.folder / "unplugged").rename(away)
+        for path in (alike, away):
+            self.assertEqual(self.project_.git("status", "--porcelain", cwd=path).replace("?? draft.txt", ""), "")
+        self.assertEqual((alike / "draft.txt").read_text(), "not saved yet")
+
+
+class Lock(helpers.TestCase):
+    def test_a_second_one_says_it_waits_or_gives_up_at_once(self):
+        project = self.project()
+        state = project.state()
+        holder = helpers.python(HOLDS, project.root)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline(), "True\n")
+        note = state.dir / "checkouts" / "merge-left"
+        note.parent.mkdir(exist_ok=True)
+        note.write_text(json.dumps({"path": str(helpers.TMP / "veto-left")}))
+        with state.lock(wait=False) as held:
+            self.assertFalse(held)
+        self.assertTrue(note.exists(), "swept without holding the lock")
+        waiter = helpers.python(HOLDS, project.root)
+        self.assertIn("waiting for another veto", waiter.stderr.readline())
+        self.assertEqual(helpers.finish(holder)[0], 0)
+        code, out, err = helpers.finish(waiter)
+        self.assertEqual((code, out), (0, "True\n"), err)
+        with state.lock(wait=False) as held:
+            self.assertTrue(held)
+
+
+if __name__ == "__main__":
+    unittest.main()

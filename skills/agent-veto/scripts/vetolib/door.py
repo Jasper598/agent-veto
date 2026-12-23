@@ -1,0 +1,268 @@
+"""The lock on the base branch: the hook, its self-test, and where the branch stands (handbook 4.5)."""
+
+import os
+import tempfile
+from pathlib import Path
+
+from vetolib.repo import Attention
+from vetolib.state import State
+
+HOOK_NAME = "reference-transaction"
+HOOK_SOURCE = Path(__file__).resolve().parents[2] / "hooks" / HOOK_NAME
+# Read now: `veto merge` may be updating veto itself while it runs.
+HOOK = HOOK_SOURCE.read_bytes()
+
+
+class Outside(Attention):
+    """The base branch changed without going through veto.
+
+    Attributes:
+        was: the commit the record says it stood at.
+        now: the commit it points to now, or None if the branch is gone.
+        commits: (id, title) of the commits on it now that were not on `was`, oldest first.
+        forward: True if it only moved ahead. This is the one case the owner can claim with
+            `veto allow`; anything else has to be put back.
+    """
+
+    def __init__(self, message, was, now, commits=(), forward=False):
+        super().__init__(message)
+        self.was, self.now, self.commits, self.forward = was, now, list(commits), forward
+
+
+def hook_places(repo):
+    """Where the hook file belongs: one path per distinct hooks folder of all present worktrees.
+
+    With the default hooks folder that is a single path. With a relative core.hooksPath each
+    worktree has its own. veto's own temporary checkouts are left out.
+    """
+    ours = set(State(repo).checkout_paths())
+    places = []
+    for worktree in repo.worktrees():
+        if not worktree.exists or worktree.path in ours:
+            continue
+        folder = repo.git("rev-parse", "--git-path", "hooks", cwd=worktree.path)
+        place = Path(os.path.normpath(worktree.path / folder)) / HOOK_NAME
+        if place not in places:
+            places.append(place)
+    return places
+
+
+def can_write(repo, path):
+    """True if veto may create or replace the file `path` itself.
+
+    That is: it is inside the common Git directory, or inside a worktree and not under version
+    control there. Anything else is for the owner to do.
+    """
+    real = Path(os.path.realpath(Path(path).parent)) / Path(path).name
+    if real.is_relative_to(repo.common):
+        return True
+    inside = [w for w in repo.worktrees() if w.exists and real.is_relative_to(w.path)]
+    if not inside:
+        return False
+    worktree = max(inside, key=lambda w: len(w.path.parts))  # worktrees may sit inside one another
+    relative = real.relative_to(worktree.path)
+    if relative.parts[0] == ".git":
+        return False
+    return not repo.git("--literal-pathspecs", "ls-files", "--", str(relative), cwd=worktree.path)
+
+
+def _in_order(place):
+    try:
+        return place.read_bytes() == HOOK and os.access(place, os.X_OK)
+    except OSError:
+        return False
+
+
+def is_ours(place):
+    """True if the file `place` is veto's hook: as it is now, older, or damaged.
+
+    Somebody else's hook gives False, and so does a file that cannot be read. Later versions of
+    the hook have to keep a line starting with "# agent-veto:".
+    """
+    try:
+        content = place.read_bytes()
+    except OSError:
+        return False
+    return HOOK.startswith(content) or b"\n# agent-veto:" in content
+
+
+def install_hook(place):
+    """Write veto's hook to the file `place`, executable, replacing what is there.
+
+    It asks nothing: see can_write() and is_ours() first.
+    """
+    place.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(prefix=".veto-", dir=place.parent)
+    with os.fdopen(handle, "wb") as file:
+        file.write(HOOK)
+        os.fchmod(file.fileno(), 0o755)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, place)
+
+
+def check(repo, state):
+    """Make sure every worktree has the hook, restoring it where veto may.
+
+    A hook that is missing, an older one of ours, damaged or not executable is written anew.
+
+    Returns:
+        The paths that were written.
+
+    Raises:
+        Attention: veto is not installed, or a place holds somebody else's hook or one that
+            veto may not write; the message names it.
+    """
+    if repo.base is None:
+        raise Attention("veto is not installed in this repository. Run: veto init")
+    written = []
+    for place in hook_places(repo):
+        if _in_order(place):
+            continue
+        if not can_write(repo, place):
+            raise Attention(
+                "the door is not locked: the hook at %s is missing or not as it should be, and veto "
+                "does not write there (outside the repository or under version control). The owner "
+                "has to copy %s there and make it executable." % (place, HOOK_SOURCE))
+        if os.path.lexists(place) and not is_ours(place):
+            raise Attention(
+                "the door is not locked: %s is a hook that is not veto's. Run veto init --yes, which "
+                "keeps it and calls it first." % place)
+        install_hook(place)
+        written.append(place)
+    return written
+
+
+def probe(repo, worktree=None):
+    """Try to move the base branch without an approval and give up before it could move.
+
+    Args:
+        worktree: the worktree to try from; the main one by default.
+
+    Returns:
+        True only if the hook refused it, saying "agent-veto:". False means the door is open.
+        Always leaves the same three small unreferenced objects for one position of the branch.
+    """
+    if repo.base is None:
+        return False
+    cwd = worktree or repo.root
+    ref = "refs/heads/%s" % repo.base
+    who = {}
+    for role in ("AUTHOR", "COMMITTER"):
+        who["GIT_%s_NAME" % role] = "agent-veto"
+        who["GIT_%s_EMAIL" % role] = "probe@agent-veto.invalid"
+        who["GIT_%s_DATE" % role] = "2000-01-01T00:00:00Z"
+    blob = repo.git("hash-object", "-w", "--stdin", input="probe\n", cwd=cwd)
+    tree = repo.git("mktree", input="100644 blob %s\tagent-veto-probe\n" % blob, cwd=cwd)
+    commit = repo.git("commit-tree", "--no-gpg-sign", tree, "-p", ref, "-m", "probe", env=who, cwd=cwd)
+    done = repo.git("update-ref", "--stdin", cwd=cwd, ok=False,
+                    input="start\nupdate %s %s\nprepare\nabort\n" % (ref, commit))
+    return done.returncode != 0 and "agent-veto:" in done.stdout + done.stderr
+
+
+def _remote_has(repo, commit):
+    """The same rule as in the hook: agent-veto.trustRemote already has the commit."""
+    remote = repo.git("config", "--get", "agent-veto.trustRemote", ok=False).stdout.rstrip("\n")
+    if not remote.startswith("refs/remotes/") or remote == "refs/remotes/":
+        return False
+    return repo.git("merge-base", "--is-ancestor", commit, remote, ok=False).returncode == 0
+
+
+def _listing(repo, old, new):
+    """(id, title) of the commits reachable from `new` but not from `old`, oldest first."""
+    out = repo.git("log", "--reverse", "--no-show-signature", "--format=%H%x00%s", "%s..%s" % (old, new))
+    return [tuple(line.split("\0", 1)) for line in out.split("\n") if line]
+
+
+def _lines(commits):
+    return "".join("\n  %s %s" % (commit[:12], title) for commit, title in commits)
+
+
+def settle(repo, state):
+    """Compare where the base branch stands with where the record says it stood.
+
+    Call only while holding state.lock(): otherwise a move that is under way looks like a
+    finished one. Call check() first; this does not look at the hook.
+
+    The record is the last "init" or "in" entry, so whoever appends an "init" entry where veto is
+    installed already must settle() first, or a change from outside is silently accepted.
+
+    Returns:
+        None if it has not moved. If it moved forward with an approval (a power cut came before
+        the record) or to a commit the trusted remote has, the "in" entry now added for it.
+
+    Raises:
+        Outside: any other change, including a symbolic ref or a deleted branch.
+        Attention: veto is not installed, or there is no record of where the branch stood.
+    """
+    if repo.base is None:
+        raise Attention("veto is not installed in this repository. Run: veto init")
+    base = repo.base
+    was = next((e["main"] for e in reversed(state.entries()) if e.get("kind") in ("init", "in")), None)
+    if was is None:
+        raise Attention("there is no record of where %s stood. Run: veto init" % base)
+    ref = "refs/heads/%s" % base
+    target = repo.git("symbolic-ref", "-q", ref, ok=False)
+    now = repo.rev(ref)
+    if target.returncode == 0:
+        raise Outside(
+            "%s became a symbolic ref to %s outside the door: it stood at %s and now reads %s. It has "
+            "to be an ordinary branch at %s again." % (base, target.stdout.strip(), was, now, was), was, now)
+    if now == was:
+        return None
+    if now is None:
+        raise Outside("%s is gone: it stood at %s and now points nowhere. It has to be put back there."
+                      % (base, was), was, None)
+    known = repo.rev(was) is not None  # a rewritten commit may be long gone
+    if known and repo.is_ancestor(was, now):
+        approval = state.approval(was, now)
+        if approval is not None:
+            return state.append("in", main=now, branches=approval.get("branches", []),
+                                tested=approval.get("tested", False), owner=approval.get("owner"),
+                                answer=approval.get("answer"), outside=approval.get("outside", False),
+                                healed=True)
+        if _remote_has(repo, now):
+            return state.append("in", main=now, branches=[], tested=False, owner=None, answer=None,
+                                outside=True, healed=True)
+        commits = _listing(repo, was, now)
+        raise Outside(
+            "%s moved outside the door, from %s to %s:%s\nAsk the owner: claim these commits with "
+            "veto allow, or move %s back to %s." % (base, was, now, _lines(commits), base, was),
+            was, now, commits, forward=True)
+    commits = _listing(repo, was, now) if known else []
+    lost = _listing(repo, now, was) if known else []
+    raise Outside(
+        "%s was rewound or rewritten outside the door, from %s to %s.\nNo longer on it:%s\nNew on it:%s\n"
+        "The owner has to move %s back to %s." % (base, was, now, _lines(lost) or " (unknown)",
+                                                   _lines(commits) or " (nothing)", base, was),
+        was, now, commits)
+
+
+def land(repo, state, old, new, branches, tested, owner=None, answer=None, outside=False, move=None):
+    """Let `new` into the base branch: write the approval, move the branch, record it.
+
+    Call only while holding state.lock(), after settle(). Wherever it is cut off, running again
+    works: settle() records a move that was made, and an unused approval does no harm.
+
+    Args:
+        old, new: full commit ids; the branch stands at `old`.
+        branches: names of the branches that come in with it.
+        tested: True only if the tests passed on exactly `new`.
+        owner: the owner's words, or None.
+        answer: the id of the owner's answer, or None.
+        outside: True for commits that were on the branch already, which the owner claims.
+        move: how to move the branch, called as move(old, new); repo.fast_forward by default.
+            Pass another for the owner's uncommitted work, or `lambda old, new: None` when the
+            branch is already at `new`.
+
+    Returns:
+        The "in" entry that was added.
+
+    Raises:
+        Attention: from `move`, when Git refuses; nothing is recorded then.
+    """
+    info = {"branches": list(branches), "tested": tested, "owner": owner, "answer": answer,
+            "outside": outside}
+    state.approve(old, new, **info)
+    (move or repo.fast_forward)(old, new)
+    return state.append("in", main=new, healed=False, **info)
