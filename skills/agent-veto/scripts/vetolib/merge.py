@@ -33,6 +33,15 @@ REASONS = {
     "withdrawn": ("withdrawn, its branch was deleted", "Nothing to fix. If it is still wanted, make the "
                   "branch again at that commit and hand it in."),
 }
+# The other way to be withdrawn, under the same "why" in the record.
+GONE = ("withdrawn, its commit is not in the repository any more",
+        "Nothing to fix. If it is still wanted, make the change again and hand it in.")
+
+
+def _reason(repo, back):
+    if back["why"] == "withdrawn" and repo.rev(back["commit"]) is None:
+        return GONE
+    return REASONS[back["why"]]
 
 
 class Run(NamedTuple):
@@ -53,7 +62,7 @@ def run(repo, args):
         mine = [(entry["branch"], entry["commit"], entry["at"], None) for entry in state.waiting()]
     seen = {}  # the drafts that our rounds looked at, whoever handed them in: (branch, commit) -> when
     try:
-        with state.lock():
+        with state.lock(), safe_mode.shut_on_fault(repo, "merge"):
             while True:
                 safe_mode.require_none(repo)  # another command may have entered it while this one waited
                 door.settle(repo, state)  # before every round: main may have been moved meanwhile
@@ -126,8 +135,11 @@ def _round(repo, state, settings, waiting, told):
     answered = {(e["branch"], e["commit"]): e["at"] for e in state.entries() if e["kind"] == "back"}
     ready = []
     for entry in waiting:
-        if (repo.is_ancestor(entry["commit"], base)
-                or answered.get((entry["branch"], entry["commit"]), "") > entry["at"]):
+        judged = answered.get((entry["branch"], entry["commit"]), "") > entry["at"]
+        if not judged and repo.rev(entry["commit"]) is None:
+            _refuse(state, entry, "withdrawn", ["commit " + entry["commit"]])
+            continue
+        if judged or repo.is_ancestor(entry["commit"], base):
             state.drop(entry)  # settled already: an earlier run stopped before clearing it
             continue
         if repo.branch_tip(entry["branch"]) is None:
@@ -365,7 +377,7 @@ def _outcome(repo, state, record, branch, commit, since):
     for entry in reversed(record):
         if (entry["kind"] == "back" and (entry["branch"], entry["commit"]) == (branch, commit)
                 and entry["at"] > since):
-            return "sent back: " + REASONS[entry["why"]][0], entry
+            return "sent back: " + _reason(repo, entry)[0], entry
     if any((e["branch"], e["commit"]) == (branch, commit) for e in state.waiting()):
         return "still waiting in the queue", None
     return "not judged: a newer draft of this branch replaced it", None
@@ -391,7 +403,7 @@ def _report(repo, state, mine, seen):
     if not mine and not seen:
         print("Nothing is waiting.")
     for back in sent_back:
-        word, advice = REASONS[back["why"]]
+        word, advice = _reason(repo, back)
         at = " at %s" % back["commit"][:12] if back["commit"] else ""
         print("\n--- %s%s was sent back: %s ---\n%s" % (back["branch"], at, word, advice))
         for line in back["detail"]:

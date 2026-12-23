@@ -47,23 +47,25 @@ def run(repo, args):
             except door.Outside as error:
                 outside = error
                 wrong.append("%s was changed outside the door" % repo.base)
-                print("\n%s" % error)
+                # In safe mode nobody is asked to claim anything: veto allow does not run.
+                print("\n%s" % (error.facts if safe else error))
             else:
                 if healed:
                     print("\nA move of %s to %s had not been written down; it is now."
                           % (repo.base, healed["main"][:12]))
         record = state.entries()
         main = _recorded(record)
-        waiting = _waiting(repo, state, record, main)
+        waiting, gone = state.still_waiting()
         back = _sent_back(repo, record, main, waiting)
         _show_main(repo, record)
         _show_waiting(repo, waiting)
+        _show_gone(gone)
         _show_back(back)
         # While another command runs, what it is moving would look like a leftover.
         left = repo.left_by_merge(repo.home()) if alone else None
         _show_left(repo, left)
         if safe:
-            _show_next_in_safe_mode(repo, outside)
+            _show_next_in_safe_mode(repo, outside, left)
         else:
             _show_next(repo, alone, fault, bad_settings, outside, left, waiting, back)
     if wrong:
@@ -110,14 +112,6 @@ def _recorded(record):
 def _has(repo, main, commit):
     """True if `commit` is in `main`. False also for a commit that Git no longer knows."""
     return main is not None and repo.git("merge-base", "--is-ancestor", commit, main, ok=False).returncode == 0
-
-
-def _waiting(repo, state, record, main):
-    """The queued drafts that are still to be judged."""
-    answered = {(e["branch"], e["commit"]): e["at"] for e in record if e["kind"] == "back"}
-    return [entry for entry in state.waiting()
-            if not _has(repo, main, entry["commit"])
-            and answered.get((entry["branch"], entry["commit"]), "") <= entry["at"]]
 
 
 def _may_hold_uncommitted(repo, branch):
@@ -188,6 +182,12 @@ def _show_waiting(repo, waiting):
                                              _title(repo, entry["commit"]), _when(entry["at"])))
         if repo.branch_tip(entry["branch"]) is None:
             print("    its branch is deleted: that withdraws it, and the next veto merge takes it off the queue")
+
+
+def _show_gone(gone):
+    for entry in gone:
+        print("  withdrawn: %s at %s, whose commit is not in the repository any more; the next veto merge takes "
+              "it off the queue" % (entry["branch"], entry["commit"][:12]))
 
 
 def _show_back(sent_back):
@@ -307,7 +307,7 @@ def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_ba
     _print_next(steps)
 
 
-def _show_next_in_safe_mode(repo, outside):
+def _show_next_in_safe_mode(repo, outside, left):
     steps = ["Tell the owner what is said at the top about safe mode, and wait for their word. Until then "
              "change nothing."]
     if outside:
@@ -315,6 +315,9 @@ def _show_next_in_safe_mode(repo, outside):
                      "The owner moves it back, or tells you to. Their yes may come much later: after it, run "
                      "veto status again and run what it prints then, never older commands.%s"
                      % (repo.base, _how_to_move_back(repo, outside)))
+    if left:
+        steps.append("Leave the files of %s in the checkout of %s as they are. Clear them away after safe mode "
+                     "has ended: veto status prints the command then." % (left[0], repo.base))
     _print_next(steps)
 
 

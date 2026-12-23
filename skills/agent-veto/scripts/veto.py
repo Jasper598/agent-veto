@@ -124,6 +124,9 @@ def _failed(args, repo, error):
         traceback.print_exception(error)
     elif repo is None or not _changes(args):
         traceback.print_exception(error)
+        if repo is None:
+            sys.stderr.write("veto: this went wrong before veto knew the repository, so it shut no door: the lock "
+                             "is as it was before. Tell the owner.\n")
         sys.stderr.write("veto: %s\n" % updates.advice())
     else:
         try:

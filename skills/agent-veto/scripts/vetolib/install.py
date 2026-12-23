@@ -320,14 +320,14 @@ def _clear_temporary_files(repo, state):
 
 def _apply(repo, state, plan):
     _record(repo, state, plan)
-    if plan.write_settings:
-        _write(repo.root / config.PATH, plan.settings.encode())
-        config.load(repo)
-    if plan.lines:
+    if plan.lines:  # first: what is made next is hidden as soon as it is there
         content = _read(_exclude_file(repo)) or b""
         if content and not content.endswith(b"\n"):
             content += b"\n"
         _write(_exclude_file(repo), content + b"".join(os.fsencode(line) + b"\n" for line in plan.lines))
+    if plan.write_settings:
+        _write(repo.root / config.PATH, plan.settings.encode())
+        config.load(repo)
     for place, action in plan.hooks:
         if action == "rename":
             os.rename(place, _before(place))
@@ -389,14 +389,13 @@ def _init(repo, args):
             raise Attention(
                 "veto is still in safe mode. %s\nveto allow does not run in safe mode: %s has to be moved "
                 "back first (veto status shows how). The commits can be let in after safe mode has ended."
-                % (moved, repo.base)) from None
+                % (moved.facts, Repo(repo.root).base or "the main branch")) from None
         except Attention as wrong:
             raise Attention("veto is still in safe mode. %s" % wrong) from None
     if safe is not None:
         if args.yes:
             raise Attention(safe_mode.message(repo, safe))
-        print("veto is in safe mode: nothing goes into the main branch until the owner says so. veto status "
-              "says why.\n")
+        print("veto is in safe mode. %s veto status says why.\n" % safe_mode.door_now(repo, safe))
     if args.yes:
         return _install(repo, args)
     _show(repo, _plan(repo))
@@ -410,7 +409,7 @@ def _install(repo, args):
     """veto init --yes, and the end of safe mode if the owner's word came with it."""
     words = args.said is not None or args.item is not None
     _plan(repo)  # before anything is made, so that a refusal leaves nothing behind
-    with State(repo).lock():
+    with State(repo).lock(), safe_mode.shut_on_fault(repo, "init"):
         # Look again: another veto may have changed things while this one waited for the lock.
         repo = Repo(repo.root)
         state = State(repo)
@@ -434,26 +433,42 @@ def _install(repo, args):
             owner.require_unused(state, answer)  # again: what was just written down may have used it
         verify_door(repo, state)
         if words:
+            waiting, gone = state.still_waiting()  # before the door is opened: after it, nothing may fail
             if not recorded:  # written first: after a cut, the same answer finds it and only deletes
                 state.append("safe-mode", owner=answer.words, answer=answer.id, **safe_mode.entry(repo, safe))
             safe_mode.leave(repo)
     print("\ndoor: locked")
     if words:
-        waiting = _not_let_in(repo, state)
         print("veto has left safe mode. %s" % (
             "Nothing is waiting to go in." if not waiting else
             "Waiting to go in (%d): %s. Run veto merge." % (len(waiting), ", ".join(e["branch"] for e in waiting))))
+        _print_gone(gone)
     return 0
 
 
+def _print_gone(gone):
+    if gone:
+        print("Withdrawn, as the commit is not in the repository any more (veto merge takes them off the queue):")
+        for entry in gone:
+            print("  %s at %s" % (entry["branch"], entry["commit"][:12]))
+
+
 def _may_end(repo, state, safe, answer):
-    """Check, before anything is done, what safe mode may not be ended without: the record, an answer
-    that was not used and the queue. _plan() has read the settings.
+    """Check, before anything is done, what safe mode may not be ended without: the settings, the record,
+    an answer that was not used and the queue. _plan() has read the settings that are there.
 
     Returns:
         True if this end of safe mode is on record already: the power went before the file was deleted.
     """
-    _require_record(state)
+    # Only a first installation that failed halfway may not have come to writing them.
+    first = safe.command == "init" and not any(state.dir.glob("approvals/*.json"))
+    if not first and not (repo.root / config.PATH).exists():
+        raise Attention(
+            "there is no %s, and veto is installed here. It does not write a new one itself, which could drop "
+            "your tests without anyone saying so. Restore the old file. If there is none, show the owner the "
+            "settings that veto init (without --yes) lists, save them as that file once they agree, and run "
+            "this again." % config.PATH)
+    _require_record(repo, state, first)
     since = safe_mode.entry(repo, safe)["since"]
     recorded = any(e["kind"] == "safe-mode" and (e.get("since"), e.get("answer"), e.get("owner"))
                    == (since, answer.id, answer.words) for e in state.entries())
@@ -463,26 +478,33 @@ def _may_end(repo, state, safe, answer):
         for draft in state.waiting():
             if not all(isinstance(draft[name], str) for name in ("branch", "commit", "at")):
                 raise ValueError("a draft without a name or a commit")
+        state.still_waiting()
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Attention("the queue in %s cannot be read: %s" % (state.dir / "queue", error)) from None
     return recorded
 
 
-def _require_record(state):
-    """Raise Attention if the record cannot be made sense of. A first installation has none yet."""
+def _require_record(repo, state, first):
+    """Raise Attention unless the record says where the main branch should stand. Where it stands now
+    is not taken for that. `first`: a first installation, which may have no record yet."""
     path = state.dir / "log.jsonl"
     try:
-        written = path.read_bytes()
-        entries = state.entries()
-    except FileNotFoundError:
-        return
+        entries = state.entries()  # skips half a line, left by a power cut
     except OSError as error:
         raise Attention("the record in %s cannot be read: %s" % (path, error)) from None
-    # Half a line, left by a power cut, is skipped. A record that says nothing of the main branch is not one.
-    sound = all(isinstance(e, dict) and isinstance(e.get("kind"), str) for e in entries)
-    if written and not (sound and any(e["kind"] in ("init", "in") and isinstance(e.get("main"), str)
-                                      for e in entries)):
-        raise Attention("the record in %s cannot be read: it does not say where the main branch stood." % path)
+    if all(isinstance(e, dict) and isinstance(e.get("kind"), str) for e in entries):
+        last = next((e for e in reversed(entries) if e["kind"] in ("init", "in")), None)
+        if isinstance(last.get("main") if last else None, str) or first and last is None:
+            return
+    base = _base_branch(repo)
+    commits = repo.git("log", "-5", "--no-show-signature", "--format=%h %s", "refs/heads/" + base)
+    raise Attention(
+        "the record in %s does not say where %s should stand: it is missing, empty or damaged. veto does not "
+        "take where %s stands now on trust. %s is at %s. The last commits on it:%s\nShow the owner. Only if "
+        "they say that this is right: veto uninstall --yes, then veto init --yes, which starts a new record. "
+        "What was waiting to go in has to be handed in again."
+        % (path, base, base, base, repo.branch_tip(base)[:12],
+           "".join("\n  " + line for line in commits.split("\n"))))
 
 
 def _ended_already(repo, args):
@@ -594,11 +616,6 @@ def _removals(repo, state):
     return steps, by_hand
 
 
-def _not_let_in(repo, state):
-    tip = repo.branch_tip(repo.base) if repo.base else None
-    return [entry for entry in state.waiting() if not (tip and repo.is_ancestor(entry["commit"], tip))]
-
-
 def _not_through_door(repo, state):
     """What to say about commits on the main branch that did not come through the door, or None.
 
@@ -619,22 +636,32 @@ def _not_through_door(repo, state):
             % (repo.base, was[:12], now[:12] if now else "no commit"))
 
 
+def _tell_what_is_left(repo, state):
+    """What was waiting, and what is on main without having come through the door."""
+    try:
+        waiting, gone = state.still_waiting()
+        if waiting:
+            print("Handed in and not let in yet (their branches stay as they are):")
+            for entry in waiting:
+                print("  %s at %s" % (entry["branch"], entry["commit"][:12]))
+        _print_gone(gone)
+        warning = _not_through_door(repo, state)
+        if warning:
+            print(warning)
+    except Exception:  # whatever is broken there must not keep veto from being removed
+        print("veto's queue or record cannot be read, so it cannot say what was still to go in. Uninstalling "
+              "goes on.")
+
+
 def _uninstall(repo, yes):
     state = State(repo)
     steps, by_hand = _removals(repo, state)
     if not steps:
         print("veto is not installed in this repository.")
         return 0
-    waiting = _not_let_in(repo, state)
-    if waiting:
-        print("Handed in and not let in yet (their branches stay as they are):")
-        for entry in waiting:
-            print("  %s at %s" % (entry["branch"], entry["commit"][:12]))
-    warning = _not_through_door(repo, state)
-    if warning:
-        print(warning)
+    _tell_what_is_left(repo, state)
     if yes:
-        with state.lock():
+        with state.lock(), safe_mode.shut_on_fault(repo, "uninstall"):
             _clear_temporary_files(repo, state)  # first: a folder that holds one is not empty
             steps, by_hand = _removals(repo, state)
             for text, step in steps:
