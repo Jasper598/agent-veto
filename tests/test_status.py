@@ -11,9 +11,8 @@ import helpers
 import merge_helpers
 from merge_helpers import BROKEN, answers, good
 from stand_ins import script
-from vetolib import install
+from vetolib import install, safe_mode
 
-IDLE = "Nothing is waiting and nothing needs fixing"
 NOTHING_BACK = "sent back and not fixed: nothing"
 
 
@@ -35,8 +34,8 @@ class HowThingsStand(Status):
         before = project.rev()
         out = self.status(project)
         for line in ("door: locked\n", "main: main is at %s \"base\"" % before[:12],
-                     "nothing has come in since veto was installed", "waiting to go in: nothing", NOTHING_BACK,
-                     IDLE):
+                     "nothing has come in since veto was installed", "version: v1 is open since ",
+                     "waiting to go in: nothing", NOTHING_BACK, "veto look code v1"):
             self.assertIn(line, out)
         self.assertEqual((self.runs(), project.rev()), (0, before))
 
@@ -167,6 +166,188 @@ class HowThingsStand(Status):
         out = self.status(project)
         self.assertIn("x at %s" % tip[:12], out)
         self.assertIn("its branch is deleted: that withdraws it", out)
+
+
+class Versions(Status):
+    """Where the version stands, and the table of handbook 4.7 from the top, a row at a time."""
+
+    def steps(self, project):
+        return self.status(project).split("\nnext:\n")[1]
+
+    def plan(self, project, version):
+        project.write(".shared_agent/plans/%s.md" % version, "Add search.\n")
+
+    def look(self, project, what, version, *parts):
+        """What `veto look` records; a part is (the name of its answer file, its workspace or None)."""
+        entries = []
+        for name, workspace in parts:
+            path = ".shared_agent/looks/%s/%s" % (version, name)
+            entries.append({"feature": None, "branches": [], "agent": "codex", "model": "some-model",
+                            "effort": "high", "task_file": path + ".task.md", "answer_file": path + ".md",
+                            "dispatch": None, "workspace": None if workspace is None else str(workspace)})
+        project.state().append("look", what=what, version=version, main=project.rev(), since=None, parts=entries)
+
+    def answer(self, project, version, name):
+        project.write(".shared_agent/looks/%s/%s.md" % (version, name), "Looks fine.\n")
+
+    def listed_by_release(self, project, shown="Tests passed.", no_look=False):
+        """What `veto release` records when it shows the list for main as it is now."""
+        project.state().append("preview", version="v1", main=project.rev(), tested=True, tested_at=None,
+                               no_look=no_look, shown=shown)
+
+    def released(self, project):
+        """What `veto release` records before it makes the tag."""
+        project.state().append("release", version="v1", main=project.rev(), owner="yes", answer=None, no_look=True,
+                               message="- base")
+
+    def send_back(self, project, branch):
+        """A branch of its own that was sent back and not fixed."""
+        tip = project.work(branch, BROKEN)
+        project.state().append("back", branch=branch, commit=tip, why="tests", detail=[], log=None)
+
+    def test_row_1_what_is_unfinished_comes_before_the_version(self):
+        project = self.shop()
+        project.state().hand_in("x", project.work("x", good("x")))
+        steps = self.steps(project)
+        self.assertIn("Run veto merge", steps)
+        self.assertNotIn("veto look code", steps)
+
+    def test_row_1_with_no_version_open_what_waits_or_was_sent_back_needs_a_start_first(self):
+        project = self.shop(version=None)
+        project.state().hand_in("x", project.work("x", good("x")))
+        steps = self.steps(project)
+        self.assertIn("No version is open, so veto merge takes nothing in.", steps)
+        self.assertIn("veto start <version> --item <n>", steps)
+        self.assertLess(steps.index("veto start"), steps.index("veto merge: it tests"))
+        self.assertNotIn("Run veto merge", steps)
+
+        project.state().drop(project.state().waiting()[0])
+        self.send_back(project, "bad")  # only a refusal is left
+        self.plan(project, "v2")
+        steps = self.steps(project)
+        self.assertLess(steps.index("veto start v2 --item <n>"), steps.index("veto merge bad"))
+
+    def test_row_2_a_release_without_its_tag(self):
+        project = self.shop()
+        self.released(project)
+        steps = self.steps(project)
+        self.assertIn("The release of v1 is on record, but its tag is not made yet. Run veto release v1", steps)
+        self.assertNotIn("plan", steps)  # the next version comes after that
+        # What was sent back and not fixed does not put the next start before it.
+        self.send_back(project, "bad")
+        steps = self.steps(project)
+        self.assertLess(steps.index("veto release v1"), steps.index("veto start"))
+        project.git("tag", "v1")
+        self.assertNotIn("veto release", self.steps(project))
+
+    def test_row_3_the_list_for_main_as_it_is_now_is_shown_again(self):
+        project = self.shop()
+        # veto release --no-look: the owner waived the look, so none is asked for after the list either.
+        self.listed_by_release(project, "Tests passed on main.\n\n- add search", no_look=True)
+        steps = self.steps(project)
+        self.assertIn("veto release v1 --item <n>", steps)
+        self.assertIn("\n      Tests passed on main.\n\n      - add search\n", steps)
+        self.assertNotIn("veto look code", steps)
+        project.work("x", good("x"))
+        self.merge(project, "x")  # main has moved: that list is out of date
+        self.assertNotIn("Tests passed on main", self.status(project))
+
+    def test_row_4_an_answer_that_is_not_there_yet_is_waited_for(self):
+        project = self.shop()
+        self.look(project, "code", "v1", ("code-1", None))
+        out = self.status(project)
+        self.assertIn("all of it: not answered yet", out)
+        self.assertIn("Wait for the look at the code of v1.", out)
+        self.assertIn("veto look code v1 --next", out)
+
+        project = self.shop(version=None)
+        self.plan(project, "v2")
+        self.look(project, "plan", "v2", ("plan-1", None))
+        out = self.status(project)
+        self.assertIn("new plan v2: look number 1 is not answered yet, asked on ", out)
+        self.assertIn("Wait for the look at the plan of v2.", out)
+        self.assertIn("veto look plan v2 --next", out)
+
+    def test_row_4_a_skipped_plan_look_is_not_waited_for_once_the_version_is_open(self):
+        project = self.shop(version=None)
+        self.plan(project, "v1")
+        self.look(project, "plan", "v1", ("plan-1", None))
+        project.state().append("start", version="v1", owner="go", answer=None, no_look=True)
+        out = self.status(project)
+        self.assertNotIn("Wait", out)
+        self.assertNotIn("plan-1", out)
+        self.assertIn("veto look code v1", out.split("\nnext:\n")[1])
+
+    def test_row_5_with_nothing_open_and_no_new_plan_the_next_plan_is_written(self):
+        project = self.shop(version=None)
+        out = self.status(project)
+        self.assertIn("version: none is open, and there is no new plan", out)
+        self.assertIn("Write the plan of the next version: .shared_agent/plans/<version>.md", out)
+
+    def test_row_6_a_new_plan_that_nobody_looked_at(self):
+        project = self.shop(version=None)
+        self.plan(project, "v2")
+        out = self.status(project)
+        self.assertIn("new plan v2: not looked at yet", out)
+        self.assertIn("Run veto look plan v2.", out)
+        self.assertIn("veto start v2 --no-look", out)
+
+    def test_row_7_a_new_plan_that_was_looked_at(self):
+        project = self.shop(version=None)
+        self.plan(project, "v2")
+        self.look(project, "plan", "v2", ("plan-1", None))
+        self.answer(project, "v2", "plan-1")
+        steps = self.steps(project)
+        self.assertIn("(.shared_agent/looks/v2/plan-1.md)", steps)
+        self.assertIn("veto start v2 --item <n>", steps)
+        self.assertNotIn("veto look plan", steps)
+
+    def test_row_8_an_open_version_whose_code_nobody_looked_at(self):
+        steps = self.steps(self.shop())
+        self.assertIn("veto merge <branch>", steps)
+        self.assertIn("veto look code v1", steps)
+
+    def test_row_9_the_look_is_answered_and_no_list_fits_main(self):
+        project = self.shop()
+        self.look(project, "code", "v1", ("code-1", None))
+        self.answer(project, "v1", "code-1")
+        out = self.status(project)
+        self.assertIn("all of it: answered in .shared_agent/looks/v1/code-1.md", out)
+        self.assertIn("After that: veto release v1", out)
+        self.listed_by_release(project)
+        project.work("x", good("x"))  # a change that the owner picked, let in after the list was made
+        self.merge(project, "x")
+        steps = self.steps(project)
+        self.assertIn("After that: veto release v1", steps)
+        self.assertNotIn("--item", steps)
+
+    def test_workspaces_of_old_and_new_rounds_are_listed_but_not_one_that_is_still_at_work(self):
+        project = self.shop()
+        places = [self.folder / name for name in ("look a", "look b", "look b again")]
+        for place in places:
+            place.mkdir()
+        a, b, again = places
+
+        def to_remove():
+            lines = self.status(project).splitlines()
+            return [shlex.split(line)[4] for line in lines if line.startswith("  orca worktree rm --worktree ")]
+
+        def wanted(*folders):
+            return ["path:%s" % folder for folder in folders]
+
+        self.look(project, "code", "v1", ("code-a-1", a), ("code-b-1", b))
+        self.assertEqual(to_remove(), [])  # both still at work
+        self.answer(project, "v1", "code-a-1")
+        self.assertEqual(to_remove(), wanted(a))
+        # veto look code v1 --next: the answered part stays, the other is asked again, elsewhere.
+        self.look(project, "code", "v1", ("code-a-1", a), ("code-b-2", again))
+        self.assertEqual(to_remove(), wanted(a, b))
+        self.answer(project, "v1", "code-b-2")
+        self.assertEqual(to_remove(), wanted(a, b, again))
+        b.rmdir()
+        self.assertEqual(to_remove(), wanted(a, again))
+        safe_mode.enter(project.repo(), "merge", KeyError("x"))  # there, nothing is to be changed
+        self.assertNotIn("orca worktree rm", self.status(project, code=2))
 
 
 class TheSettings(Status):

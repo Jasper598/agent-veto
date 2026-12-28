@@ -52,7 +52,7 @@ class Story(helpers.TestCase):
         self.assertIn("Nothing was changed", self.veto(project, "init"))
         self.assertEqual(owners_files(), before)
         self.assertIn("door: locked", self.veto(project, "init", "--yes"))
-        self.assertIn("Nothing is waiting and nothing needs fixing", self.status(project))
+        self.assertIn("Write the plan of the next version", self.status(project))
 
         # --- a commit straight on main is refused; the owner's word lets it in
         start = project.rev()
