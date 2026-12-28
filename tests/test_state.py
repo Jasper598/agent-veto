@@ -1,9 +1,11 @@
 """vetolib/state.py: the record, approvals, the queue, temporary checkouts and the lock."""
 
+import contextlib
 import json
 import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -44,6 +46,51 @@ with State(Repo(sys.argv[1])).lock() as held:
     print(held, flush=True)
     sys.stdin.read()
 """
+
+
+@contextlib.contextmanager
+def clock(seconds):
+    """Inside it, state.py works as a new process on a computer whose clock is `seconds` off."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=seconds)
+    with mock.patch.object(state_module, "datetime", Clock), mock.patch.object(state_module, "_latest", ""):
+        yield
+
+
+class Times(helpers.TestCase):
+    def test_what_is_written_later_has_a_later_time_although_the_clock_was_set_back(self):
+        project = self.project()
+        commit = project.work("good", {"a.txt": "a\n"})
+        with clock(10):
+            first = project.state().hand_in("good", commit)
+        with clock(10):
+            second = project.state().hand_in("good2", commit)
+        with clock(-10):
+            third = project.state().hand_in("late", commit)
+        self.assertEqual([e["branch"] for e in project.state().waiting()], ["good", "good2", "late"])
+        with clock(10):
+            back = project.state().append("back", branch="good", commit=commit)
+        project.state().drop(first)
+        with clock(-10):
+            again = project.state().hand_in("good", commit)
+        with clock(-20):
+            last = project.state().append("note")
+        times = [entry["at"] for entry in (first, second, third, back, again, last)]
+        self.assertEqual(times, sorted(set(times)))
+        # The new draft is not taken for the one that was sent back.
+        self.assertEqual([e["branch"] for e in project.state().still_waiting()[0]], ["good2", "late", "good"])
+
+    def test_a_record_from_before_or_with_damage_does_not_stop_it(self):
+        state = self.project().state()
+        with open(state.dir / "log.jsonl", "ab") as file:  # written when times could go back
+            file.write(b'{"kind": "old", "at": "2999-01-01T00:00:00.000000Z"}\n'
+                       b'{"kind": "old", "at": "2998-01-01T00:00:00.000000Z"}\n[1]\n{"kind": "old"}\n')
+        (state.dir / "queue").mkdir()
+        (state.dir / "queue" / "damaged").write_text("{half")
+        with mock.patch.object(state_module, "_latest", ""):
+            self.assertEqual(state.append("new")["at"], "2999-01-01T00:00:00.000001Z")
 
 
 class Record(helpers.TestCase):

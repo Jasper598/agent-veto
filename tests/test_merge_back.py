@@ -1,6 +1,8 @@
 """`veto merge`: what is sent back, and that the others are not held up by it."""
 
+import os
 import unittest
+from unittest import mock
 
 import helpers
 import merge_helpers
@@ -8,6 +10,20 @@ from merge_helpers import BROKEN, answers, backs, good, waiting
 
 PRICE = "def discount(rate):\n    return %d * (1 - rate)\n"
 KEY_LINE = "KEY = '%s'\n" % helpers.FAKE_KEY
+
+# A computer whose clock is set back: every time it is asked, it is off by the next of the seconds in
+# VETO_CLOCK, and by the last of them from then on. Python loads this before veto.
+CLOCK = """
+import datetime, os
+real, off = datetime.datetime, os.environ["VETO_CLOCK"].split()
+
+class Clock(real):
+    @classmethod
+    def now(cls, tz=None):
+        return real.now(tz) + datetime.timedelta(seconds=float(off.pop(0) if len(off) > 1 else off[0]))
+
+datetime.datetime = Clock
+"""
 
 
 class Conflicts(merge_helpers.ShopCase):
@@ -151,6 +167,29 @@ class BeforeAnyTest(merge_helpers.ShopCase):
         self.assertEqual(answers(done.stdout), {"k": "sent back: looks like a secret",
                                                 "u": "sent back: uncommitted files", "a": "in"})
         self.assertEqual(self.runs(), 1)
+
+
+class ClockSetBack(merge_helpers.ShopCase):
+    def clock(self, offsets):
+        """Inside this, the veto commands run on the clock that CLOCK makes of `offsets`."""
+        folder = self.folder / "clock"
+        folder.mkdir(exist_ok=True)
+        (folder / "sitecustomize.py").write_text(CLOCK)
+        return mock.patch.dict(os.environ, PYTHONPATH=str(folder), VETO_CLOCK=offsets)
+
+    def test_no_answer_depends_on_the_clock_going_forward(self):
+        project = self.shop()
+        project.work("x", BROKEN)
+        with self.clock("10 0"):  # set back between handing in and the answer
+            done = self.merge(project, "x", code=1)
+        self.assertEqual(answers(done.stdout), {"x": "sent back: tests failed"})
+        with self.clock("-10"):  # set back before the same draft is handed in again: it is tested again
+            done = self.merge(project, "x", code=1)
+        self.assertEqual(answers(done.stdout), {"x": "sent back: tests failed"})
+        self.assertEqual(backs(project), [("x", "tests")] * 2)
+        project.commit({"check_broken.py": None}, "mend it", cwd=project.worktree("x"))
+        with self.clock("-20"):
+            self.assertEqual(answers(self.merge(project, "x").stdout), {"x": "in"})
 
 
 class HandedInAgain(merge_helpers.ShopCase):
