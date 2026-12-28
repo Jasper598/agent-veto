@@ -384,7 +384,7 @@ def _open_a_version_first(repo, record):
     steps = []
     release = versions.pending_release_tag(repo, record)
     if release:  # first: a new start would leave the tag unmade
-        steps.append(_make_the_tag(release))
+        steps.append(_missing_tag(repo, release))
     new = versions.new_plans(repo, record)
     name = new[0] if new else "<version>"
     steps.append("No version is open, so veto merge takes nothing in. Get the owner's yes and run veto start %s "
@@ -394,33 +394,43 @@ def _open_a_version_first(repo, record):
     return steps
 
 
-def _make_the_tag(release):
-    return ("The release of %s is on record, but its tag is not made yet. Run veto release %s, which makes it."
-            % (release["version"], release["version"]))
+def _missing_tag(repo, release):
+    """What to do about a "release" entry without its tag: veto release makes the tag only while the main
+    branch is still at the released commit (release.py)."""
+    version, main = release["version"], release["main"]
+    if main == repo.branch_tip(repo.base):
+        return ("The release of %s is on record, but its tag is not made yet. Run veto release %s, which makes it."
+                % (version, version))
+    return ("The release of %s is on record at %s, but its tag was never made and %s has moved since, so veto release "
+            "does not make it. Tell the owner: they tag it by hand (git tag -a %s %s), or, on their yes, veto start %s "
+            "opens %s again, to be released anew." % (version, main[:12], repo.base, version, main[:12], version,
+                                                      version))
 
 
 def _next_for_version(repo, record):
     """The rows of the table below the first, for when nothing is left unfinished."""
     release = versions.pending_release_tag(repo, record)
     if release:
-        return _make_the_tag(release)
+        return _missing_tag(repo, release)
     version = versions.open_version(record)
     return _next_while_open(repo, record, version) if version else _next_to_open(repo, record)
 
 
 def _next_while_open(repo, record, version):
     preview = versions.last_preview(record)
-    # Before the look: a list made with --no-look needs none.
-    if preview and preview["main"] == repo.branch_tip(repo.base):
+    look = versions.last_look(record, "code", version)
+    unanswered = look is not None and bool(versions.unanswered(repo, look))
+    # Before the look: a list made with --no-look needs none. Otherwise veto release refuses the owner's
+    # answer while a look that was asked for since the list is not answered.
+    if preview and preview["main"] == repo.branch_tip(repo.base) and (preview["no_look"] or not unanswered):
         shown = "".join("\n" + ("      " + line).rstrip() for line in preview["shown"].splitlines())
         return ("Show the owner everything on the list below, which veto release %s made on %s. When they agree: "
                 "veto release %s --item <n> (or --said '<their exact words>')%s"
                 % (version, _when(preview["at"]), version, shown))
-    look = versions.last_look(record, "code", version)
     if look is None:
         return ("Give out the tasks of %s that are left, and let their work in with veto merge <branch>. Once all "
                 "of it is in main: veto look code %s" % (version, version))
-    if versions.unanswered(repo, look):
+    if unanswered:
         return _wait_for("code", version)
     return ("Tell the owner every point of the advice on the code of %s, with the adviser's own text. The AI that "
             "wrote a part changes what the owner picks, then veto merge. After that: veto release %s"

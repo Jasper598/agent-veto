@@ -240,6 +240,22 @@ class Versions(Status):
         project.git("tag", "v1")
         self.assertNotIn("veto release", self.steps(project))
 
+    def test_row_2_no_tag_is_offered_once_main_has_moved_past_the_release(self):
+        project = self.shop()
+        self.released(project)
+        released = project.rev()
+        project.work("hot", good("hot"))
+        done = project.veto("allow", "hot", "--said", "let it in")  # needs no open version
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for left_over in (False, True):  # then also with a branch that was sent back, ahead of "veto start"
+            if left_over:
+                self.send_back(project, "bad")
+            steps = self.steps(project)
+            self.assertIn("its tag was never made and main has moved since, so veto release does not make it", steps)
+            self.assertIn("git tag -a v1 %s" % released[:12], steps)
+            self.assertIn("veto start v1 opens v1 again", steps)
+            self.assertNotIn("Run veto release", steps)
+
     def test_row_3_the_list_for_main_as_it_is_now_is_shown_again(self):
         project = self.shop()
         # veto release --no-look: the owner waived the look, so none is asked for after the list either.
@@ -251,6 +267,19 @@ class Versions(Status):
         project.work("x", good("x"))
         self.merge(project, "x")  # main has moved: that list is out of date
         self.assertNotIn("Tests passed on main", self.status(project))
+
+        # A look that was asked for after a list which needs one: veto release would refuse the answer.
+        project = self.shop()
+        self.look(project, "code", "v1", ("code-1", None))
+        self.answer(project, "v1", "code-1")
+        self.listed_by_release(project, "Tests passed on main.")
+        self.assertIn("Tests passed on main.", self.steps(project))
+        self.look(project, "code", "v1", ("code-2", None))
+        steps = self.steps(project)
+        self.assertIn("Wait for the look at the code of v1.", steps)
+        self.assertNotIn("Tests passed on main.", steps)
+        self.answer(project, "v1", "code-2")
+        self.assertIn("Tests passed on main.", self.steps(project))
 
     def test_row_4_an_answer_that_is_not_there_yet_is_waited_for(self):
         project = self.shop()

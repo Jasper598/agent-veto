@@ -1,13 +1,16 @@
-"""One story from installing to uninstalling, everything through veto.py."""
+"""Stories told through veto.py: from installing to uninstalling, and from a new installation to the tag
+of a version."""
 
 import re
+import shlex
 import subprocess
 import sys
 import unittest
 
 import helpers
+import look_scene
 import merge_helpers
-from merge_helpers import BROKEN, CHECKS, answers, good
+from merge_helpers import BROKEN, CHECKS, answers, good, waiting
 from stand_ins import only_these_clis, snapshot
 
 SETTINGS = """base = "main"
@@ -25,7 +28,9 @@ effort = "high"
 """
 
 
-class Story(helpers.TestCase):
+class Commands:
+    """veto as a lead runs it, and as it reads what veto says."""
+
     def veto(self, project, *args, code=0):
         done = project.veto(*args)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
@@ -36,6 +41,11 @@ class Story(helpers.TestCase):
         self.assertIn("door: locked\n", out)
         return out
 
+    def next_step(self, project):
+        return self.status(project).split("\nnext:\n")[1]
+
+
+class Story(Commands, helpers.TestCase):
     def test_from_installing_to_uninstalling(self):
         only_these_clis(self, "claude")
         project = self.project({**merge_helpers.FILES, "note.txt": "note\n", "settings.txt": "colour = red\n"},
@@ -137,6 +147,87 @@ class Story(helpers.TestCase):
         self.assertFalse((git / "agent-veto").exists())
         self.assertEqual(sorted(project.git("status", "--porcelain").splitlines()),
                          [" M settings.txt", "?? .shared_agent/"])
+
+
+class VersionStory(Commands, look_scene.LookCase):
+    """v0.2.0: at every step the lead does what veto status says is next. codex is a stand-in and Orca is
+    not there, so no model is called."""
+
+    def test_from_a_new_installation_to_the_tag_of_a_version(self):
+        project = self.project({**merge_helpers.FILES, "note.txt": "note\n"}, door=False)
+        tested = self.folder / "tested commits"
+        project.configure(setup=["git rev-parse HEAD >> " + shlex.quote(str(tested))], test=[CHECKS],
+                          advisers=[{"agent": "codex", "model": "answers", "effort": "high"}])
+
+        def runs():
+            return len(tested.read_text().split()) if tested.exists() else 0
+
+        self.assertIn("door: locked", self.veto(project, "init", "--yes"))
+
+        # --- the plan of the version, and a look at it
+        self.assertIn("Write the plan of the next version: .shared_agent/plans/<version>.md", self.next_step(project))
+        project.write(".shared_agent/plans/v1.0.0.md", "A shop: search and a cart.\n")
+        self.assertIn("Run veto look plan v1.0.0.", self.next_step(project))
+        self.veto(project, "look", "plan", "v1.0.0")
+
+        # --- the owner hears the points and agrees; before that, nothing goes in
+        steps = self.next_step(project)
+        self.assertIn("advice on the plan of v1.0.0", steps)
+        self.assertIn("(.shared_agent/looks/v1.0.0/plan-1.md)", steps)
+        self.assertIn("veto start v1.0.0 --item <n>", steps)
+        project.work("search", good("search"), "Add search")
+        self.assertIn("no version is open", self.veto(project, "merge", "search", code=2))
+        self.assertEqual(waiting(project), [])
+        self.veto(project, "start", "v1.0.0", "--said", "Go ahead")
+
+        # --- two writers' work goes in
+        steps = self.next_step(project)
+        self.assertIn("veto merge <branch>", steps)
+        self.assertIn("veto look code v1.0.0", steps)
+        project.work("cart", good("cart"), "Add cart")
+        out = self.veto(project, "merge", "search", "cart")
+        self.assertEqual(answers(out), {"search": "in", "cart": "in"})
+
+        # --- a look at the code, one feature at a time
+        self.veto(project, "look", "code", "v1.0.0", "--feature", "search=search", "--feature", "cart=cart")
+        self.assertEqual([(call["cli"], call["model"]) for call in self.calls()],
+                         [("codex", "answers")] * 3)  # one for the plan, one for each feature
+
+        # --- the owner hears the points; then they let in a change of their own, which no test has run on
+        out = self.status(project)
+        for feature in ("search", "cart"):
+            self.assertRegex(out, r"  %s: answered in \.shared_agent/looks/v1\.0\.0/\S+\.md\n" % feature)
+        self.assertIn("After that: veto release v1.0.0", out)
+        project.write("note.txt", "my tweak\n")
+        self.veto(project, "allow", "--said", "My tweak")
+
+        # --- the list of what goes into the version: main is tested once, because of that change
+        self.assertEqual(runs(), 1)  # the batch of the two branches
+        shown = self.veto(project, "release", "v1.0.0")
+        self.assertEqual(runs(), 2)
+        self.assertIn("Release preview of v1.0.0: main is at %s." % project.rev()[:12], shown)
+        self.assertIn('the owner\'s own change: the owner said "My tweak"', shown)
+        steps = self.next_step(project)
+        self.assertIn("veto release v1.0.0 --item <n> (or --said '<their exact words>')", steps)
+        self.assertIn('the owner\'s own change: the owner said "My tweak"', steps)  # the list, once more
+
+        # --- the owner agrees: the release goes on record and the tag holds the titles of what came in
+        self.veto(project, "release", "v1.0.0", "--said", "Ship v1.0.0")
+        self.assertEqual(runs(), 2)  # main was tested for the list already
+        self.assertEqual(project.git("cat-file", "-t", "refs/tags/v1.0.0"), "tag")
+        self.assertEqual(project.rev("refs/tags/v1.0.0"), project.rev())
+        self.assertEqual(project.git("for-each-ref", "--format=%(contents)", "refs/tags/v1.0.0").splitlines(),
+                         ["Add search", "Add cart", "Owner's own change: note.txt"])
+
+        # --- the version is closed: nothing goes in until the next plan has its yes
+        project.work("banner", {"banner.txt": "sale\n"}, "Add banner")
+        self.assertIn("no version is open", self.veto(project, "merge", "banner", code=2))
+        self.assertEqual(waiting(project), [])
+        self.assertIn("Write the plan of the next version", self.next_step(project))
+        self.assertEqual([entry["kind"] for entry in project.state().entries()],
+                         ["init", "look", "start", "in", "look", "in", "preview", "release"])
+        self.assertEqual(self.orca_calls(), [])
+        self.assert_no_clone()
 
 
 if __name__ == "__main__":
