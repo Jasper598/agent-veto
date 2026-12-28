@@ -10,7 +10,7 @@ import secrets
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from vetolib.repo import IN_TEMPORARY
@@ -20,9 +20,25 @@ TEMPORARY = ".veto-tmp-"  # how the name of a file begins that is still being wr
 _TEMPORARY_NAME = re.compile(re.escape(TEMPORARY) + "[0-9a-f]{16}")  # the whole of it
 
 
-def timestamp():
-    """Now in UTC, like "2026-12-23T10:00:00.123456Z". Later times compare greater as strings."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+_SHAPE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")  # a time written with _FORMAT
+_latest = ""  # the time that timestamp() gave last in this process
+
+
+def timestamp(after=""):
+    """Now in UTC, like "2026-12-23T10:00:00.123456Z". Later times compare greater as strings.
+
+    veto compares such times to tell what came after what, and a computer's clock can be set back
+    (under WSL it jumps back and forth by seconds). So this is always later than the last one it gave
+    and than `after`, a time as it writes them: a microsecond later if the clock is not past them.
+    """
+    global _latest
+    now = datetime.now(timezone.utc).strftime(_FORMAT)
+    last = max(_latest, after)
+    if now <= last:
+        now = (datetime.fromisoformat(last) + timedelta(microseconds=1)).strftime(_FORMAT)
+    _latest = now
+    return now
 
 
 def replace_file(path, data, mode=None):
@@ -85,6 +101,27 @@ class State:
         self._queue = self.dir / "queue"
         self._checkouts = self.dir / "checkouts"
 
+    # --- times
+
+    @contextlib.contextmanager
+    def _log_lock(self):
+        """log.jsonl, open and locked. Whoever writes a time, to the record or the queue, holds this."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with open(self._log, "a+b") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)  # for this file only; released on closing
+            yield file
+
+    def _next_time(self):
+        """timestamp() for what is written now: later than every time in the record and in the queue,
+        also those of other processes. Call while holding _log_lock()."""
+        written = self.entries()
+        for path in self._queue.glob("[!.]*"):
+            # A draft that cannot be read is for whoever reads the queue to tell about, not for this.
+            with contextlib.suppress(OSError, ValueError):
+                written.append(_read_json(path))
+        times = (str(entry.get("at")) for entry in written if isinstance(entry, dict))
+        return timestamp(max(filter(_SHAPE.fullmatch, times), default=""))
+
     # --- the record
 
     def append(self, kind, **fields):
@@ -92,11 +129,9 @@ class State:
 
         Every entry has "kind" and "at"; `fields` must be JSON values. See handbook 4.7.
         """
-        entry = {"kind": kind, "at": timestamp(), **fields}
-        line = json.dumps(entry).encode() + b"\n"
-        self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self._log, "a+b") as file:
-            fcntl.flock(file, fcntl.LOCK_EX)  # for this file only; released on closing
+        with self._log_lock() as file:
+            entry = {"kind": kind, "at": self._next_time(), **fields}
+            line = json.dumps(entry).encode() + b"\n"
             if file.seek(0, os.SEEK_END):
                 file.seek(-1, os.SEEK_END)
                 if file.read(1) != b"\n":  # half a line, left by a power cut
@@ -173,10 +208,10 @@ class State:
         """
         key = hashlib.sha256(os.fsencode(branch)).hexdigest()  # alike names cannot collide
         path = self._queue / ("%s-%s" % (key, commit))
-        with self._queue_lock():
+        with self._queue_lock(), self._log_lock():
             entry = _read_json(path)
             if entry is None:
-                entry = {"branch": branch, "commit": commit, "at": timestamp()}
+                entry = {"branch": branch, "commit": commit, "at": self._next_time()}
                 _write_json(path, entry)
         return entry
 
