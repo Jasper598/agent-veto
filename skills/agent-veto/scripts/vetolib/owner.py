@@ -15,11 +15,13 @@ from vetolib.repo import Attention
 
 class Answer(NamedTuple):
     """words: what the owner said, unchanged. id: "<item>:<event>", or None for --said.
-    questions: what was asked, when the answer is one to a question on the item."""
+    questions: what was asked, when the answer is one to a question on the item.
+    at: when the owner gave it on the item (seconds since 1970), or None for --said."""
 
     words: str
     id: "str | None"
     questions: tuple = ()
+    at: "float | None" = None
 
 
 def read(args, cwd):
@@ -49,6 +51,17 @@ def show(answer):
         print("  answering the question: %s" % question)
     if not answer.questions:
         print("  (written on the item, not as an answer to a question)")
+
+
+def require_after(answer, moment, what):
+    """Raise Attention if this answer was given before `moment` (seconds since 1970), when the owner
+    could not yet have seen `what`.
+
+    An answer passed with --said has no time and goes through: the record says it was passed on.
+    """
+    if answer.at is not None and answer.at <= moment:
+        raise Attention("the answer %s is older than %s: the owner had not seen it when they answered. Show "
+                        "it to them and ask again." % (answer.id, what))
 
 
 def require_unused(state, answer, branch=None):
@@ -105,7 +118,8 @@ def _from_item(item, cwd):
         asked = latest["data"].get("answers")
         questions = tuple(question["prompt"] for event in events if asked and event["id"] == asked
                           for question in event["data"]["ask"]["questions"])
-        return Answer(latest["data"]["text"], "%s:%s" % (item, latest["id"]), questions)
+        return Answer(latest["data"]["text"], "%s:%s" % (item, latest["id"]), questions,
+                      latest["at"] / 1000)  # Orca's times are in milliseconds
     except (ValueError, KeyError, TypeError, AttributeError):
         said = os.fsdecode(done.stderr or done.stdout).strip()
         raise Attention("veto cannot read what Orca said about item %s: %s. %s"

@@ -279,7 +279,7 @@ class Updates(helpers.TestCase):
             self.assertIn(line, lines)
 
     def test_no_settings_of_git_can_send_the_question_elsewhere(self):
-        url, elsewhere = self.releases("v0.2.0"), self.releases()
+        url, elsewhere = self.releases("v99.0.0"), self.releases()
         key, value = "url.%s.insteadOf" % elsewhere, url
         inside = self.project(door=False)
         inside.git("config", key, value)
@@ -291,7 +291,7 @@ class Updates(helpers.TestCase):
                 contextlib.chdir(inside.root):
             # Plain Git is sent to the other repository, which has no tags.
             self.assertEqual(inside.git("ls-remote", "--tags", url), "")
-            self.assertIn("veto 0.2.0 is out", self.advice(url))
+            self.assertIn("veto 99.0.0 is out", self.advice(url))
 
 
 class Commands(merge_helpers.ShopCase):
@@ -357,9 +357,11 @@ class Entered(Commands):
             project.work("search", good("search"))
             hook = project.root / ".git/hooks/reference-transaction"
             hook.unlink()
-            for args in (("merge", "search"), ("allow", "search", "--said", "go")):
+            for args in (("merge", "search"), ("allow", "search", "--said", "go"), ("look", "plan", "v1"),
+                         ("start", "v2", "--said", "go"), ("release", "v1")):
                 self.assertIn("veto is in safe mode", self.veto(project, *args, code=2))
             self.assertEqual((waiting(project), hook.exists()), (["login"], False))
+            self.assertEqual(self.kinds(project), ["init", "start"])
 
             self.assertIn("Waiting to go in (1): login", self.end(project))
             self.assertIsNone(self.safe(project))
@@ -374,9 +376,9 @@ class Entered(Commands):
         self.check(project, out, moved)
         self.assertEqual(project.git("show", "main:login.py"), "VALUE = 1")
         self.assertIn("The door allowed that move", out)
-        self.assertEqual(self.kinds(project), ["init"])
+        self.assertEqual(self.kinds(project), ["init", "start"])
         self.end(project)
-        self.assertEqual(self.kinds(project), ["init", "in", "safe-mode"])
+        self.assertEqual(self.kinds(project), ["init", "start", "in", "safe-mode"])
         self.veto(project, "merge")
         self.assertEqual((self.kinds(project).count("in"), waiting(project), project.rev()), (1, [], moved))
 

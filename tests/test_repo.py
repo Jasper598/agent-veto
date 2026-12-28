@@ -372,7 +372,7 @@ FAKE_MODULE = """
 from vetolib.repo import Attention
 
 def run(repo, args):
-    what = getattr(args, "branches", None) or ["ok"]
+    what = getattr(args, "branches", None) or [getattr(args, "version", "ok")]
     print(args.command, repo.base, sorted((k, v) for k, v in vars(args).items() if k != "repository"))
     if what[0] == "crash":
         raise RuntimeError("something nobody expected")
@@ -387,7 +387,7 @@ class CommandLine(helpers.TestCase):
         super().setUp()
         self.skill = self.folder / "skill copy"
         shutil.copytree(helpers.SKILL, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
-        for name in ("install", "merge", "allow", "status"):
+        for name in ("install", "merge", "allow", "look", "start", "release", "status"):
             (self.skill / "scripts" / "vetolib" / (name + ".py")).write_text(FAKE_MODULE)
 
     def test_exit_codes(self):
@@ -398,6 +398,13 @@ class CommandLine(helpers.TestCase):
             done = self.project().veto("merge", what, skill=self.skill)
             self.assertEqual(done.returncode, code, what + done.stderr)
             self.assertIn(said, done.stderr)
+        # look, start and release change things too: an error that nobody foresaw shuts the door.
+        for args in (("look", "plan", "crash"), ("start", "crash", "--said", "yes"), ("release", "crash")):
+            project = self.project()
+            done = project.veto(*args, skill=self.skill)
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("did not foresee (RuntimeError: something nobody expected)", done.stderr)
+            self.assertTrue((project.root / ".git/agent-veto/safe-mode.json").exists(), args)
 
     def test_each_command_reaches_its_module(self):
         project = self.project()
@@ -405,19 +412,31 @@ class CommandLine(helpers.TestCase):
                            (("status",), "status main"), (("merge",), "('branches', [])"),
                            (("allow", "--said", "yes"), "('branch', None)"),
                            (("allow", "--said", "yes", "--outside"), "('outside', True)"),
-                           (("allow", "login", "--item", "7"), "('item', '7'), ('outside', False), ('said', None)")):
+                           (("allow", "login", "--item", "7"), "('item', '7'), ('outside', False), ('said', None)"),
+                           (("look", "plan", "ok"), "('feature', []), ('name', None), ('next', False), "
+                                                    "('version', 'ok'), ('what', 'plan')"),
+                           (("look", "code", "ok", "--feature", "a=x", "--feature", "b=y", "--next", "--name", "n"),
+                            "('feature', ['a=x', 'b=y']), ('name', 'n'), ('next', True), ('version', 'ok'), "
+                            "('what', 'code')"),
+                           (("start", "ok", "--said", "yes", "--no-look"),
+                            "('item', None), ('no_look', True), ('said', 'yes'), ('version', 'ok')"),
+                           (("release", "ok"), "('item', None), ('no_look', False), ('said', None)")):
             done = self.project().veto("-C", project.root, *args, skill=self.skill)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn(seen, done.stdout)
 
     def test_wrong_arguments_are_exit_2(self):
         project = self.project()
-        for args in ((), ("allow",), ("allow", "--item", "1", "--said", "x"), ("merge", "--yes")):
+        for args in ((), ("allow",), ("allow", "--item", "1", "--said", "x"), ("merge", "--yes"),
+                     ("look", "plan"), ("look", "tests", "v1"), ("start", "v1"), ("start", "--said", "x"),
+                     ("start", "v1", "--item", "1", "--said", "x"), ("start", "v1", "--sai", "x"),
+                     ("release",), ("release", "v1", "--item", "1", "--said", "x")):
             self.assertEqual(project.veto(*args, skill=self.skill).returncode, 2, args)
 
     def test_every_command_but_init_and_uninstall_checks_the_door_first(self):
         project = self.project(door=False)
-        for args in (("status",), ("merge",), ("allow", "--said", "x")):
+        for args in (("status",), ("merge",), ("allow", "--said", "x"), ("look", "plan", "ok"),
+                     ("start", "ok", "--said", "x"), ("release", "ok")):
             done = project.veto(*args, skill=self.skill)
             self.assertEqual((done.returncode, done.stdout), (2, ""))
             self.assertIn("veto init", done.stderr)

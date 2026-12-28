@@ -96,12 +96,15 @@ class Gate:
 
 
 class ShopCase(helpers.TestCase):
-    def shop(self, files=None, setup=(), test=(CHECKS,), **settings):
-        """A project with tests. Every full run first notes the commit it is testing."""
+    def shop(self, files=None, setup=(), test=(CHECKS,), version="v1", **settings):
+        """A project with tests and the version `version` open (None: none is). Every full run first
+        notes the commit it is testing."""
         project = self.project({**FILES, **(files or {})})
         self.tested = self.folder / "tested commits"
         note = "git rev-parse HEAD >> " + shlex.quote(str(self.tested))
         project.configure(setup=[note, *setup], test=list(test), **settings)
+        if version:
+            project.start_version(version)
         return project
 
     def runs(self):

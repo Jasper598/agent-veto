@@ -42,7 +42,7 @@ elif moment == "the checkout to test in is on record, not yet made":
 elif moment == "the checkout to combine in has just been made":
     signal_after(Repo, "git", lambda args, options: "worktree" in args and "add" in args)
 elif moment == "the first process of a finished run has been stopped":
-    signal_after(merge, "_kill", lambda args, options: True)
+    signal_after(merge, "kill_group", lambda args, options: True)
 sys.argv = ["veto.py", "merge", "slow"]
 runpy.run_path(os.path.join(os.path.dirname(merge.__file__), "..", "veto.py"), run_name="__main__")
 """

@@ -146,7 +146,7 @@ class Batches(merge_helpers.ShopCase):
         project.work("b", good("b"))
         self.merge(project, "a")
         self.merge(project, "b")
-        self.assertEqual([e["kind"] for e in project.state().entries()], ["init", "in", "in"])
+        self.assertEqual([e["kind"] for e in project.state().entries()], ["init", "start", "in", "in"])
 
     def test_the_projects_own_hooks_do_not_run_in_the_temporary_checkouts(self):
         project = self.shop()

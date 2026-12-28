@@ -65,6 +65,10 @@ class Story(helpers.TestCase):
         self.assertEqual(project.git("show", "main:note.txt"), "the owner's note")
         self.assertIn("last in: the owner's own change", self.status(project))
 
+        # --- the writers' work goes in once a version is open
+        project.write(".shared_agent/plans/v1.md", "A shop: search, cart, coupons, stock and a banner.\n")
+        self.veto(project, "start", "v1", "--no-look", "--said", "go ahead with v1")
+
         # --- four writers hand in at the same moment; one of them broke something
         changes = {"search": good("search"), "cart": good("cart"), "coupons": BROKEN, "stock": good("stock")}
         for name, files in changes.items():

@@ -55,6 +55,7 @@ def merge_scene(folder):
     """Five drafts that other writers handed in, and one more for the command itself."""
     project = helpers.Project(folder, {"readme.txt": "base\n"})
     project.configure(test=[MERGE_TEST])
+    project.start_version()
     drafts = {"good": good("good"), "bad": BROKEN, "secret": {"key.txt": helpers.FAKE_KEY + "\n"},
               "clash": {"good.py": "VALUE = 2\n"}, "good2": good("good2"), "late": good("late")}
     for name, files in drafts.items():

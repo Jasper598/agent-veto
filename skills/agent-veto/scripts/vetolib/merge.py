@@ -1,5 +1,8 @@
 """veto merge: test the waiting branches as one batch and let in the good ones (handbook 4.1).
 
+Nothing is taken in while no version is open (handbook 4.4). veto release tests with what is public
+here: run_tests, stoppable, stop_if, kill_group and log_tail.
+
 Everything is imported here at the top: a batch may bring in a new veto while this one runs.
 """
 
@@ -11,7 +14,7 @@ import subprocess
 import time
 from typing import NamedTuple
 
-from vetolib import config, door, leaks, safe_mode
+from vetolib import config, door, leaks, safe_mode, versions
 from vetolib.repo import IN_TEMPORARY, Attention
 from vetolib.state import State, timestamp
 
@@ -54,6 +57,7 @@ class Run(NamedTuple):
 
 def run(repo, args):
     state = State(repo)
+    _require_open_version(state, "nothing was queued")
     # What this command answers for: (branch, commit, when it was handed in, its record if it was
     # refused right away).
     if args.branches:
@@ -69,9 +73,10 @@ def run(repo, args):
                 waiting = state.waiting()
                 if not waiting:
                     break
+                _require_open_version(state, "what is waiting stays in the queue")  # it may be released by now
                 settings = config.load(repo)  # anew: what a change has to pass may have changed meanwhile
                 seen.update({(entry["branch"], entry["commit"]): entry["at"] for entry in waiting})
-                with _stoppable() as told:
+                with stoppable() as told:
                     _round(repo, state, settings, waiting, told)
     except (Attention, KeyboardInterrupt) as stopped:
         _report(repo, state, mine, seen)  # what was settled before the stop still has to be told
@@ -80,6 +85,14 @@ def run(repo, args):
                             "Run veto merge again.") from None
         raise
     return _report(repo, state, mine, seen)
+
+
+def _require_open_version(state, kept):
+    """Raise Attention if no version is open. `kept`: what became of the changes."""
+    if versions.open_version(state.entries()) is None:
+        raise Attention("no version is open, so veto merge takes nothing in: %s. When the owner agrees to a "
+                        "plan, veto start <version> opens it. The owner's own change can go in at any time, with "
+                        "veto allow." % kept)
 
 
 # --- handing in
@@ -163,7 +176,7 @@ def _round(repo, state, settings, waiting, told):
         _test_and_let_in(repo, state, settings, batch, heads, told)
     else:
         print("No test command is configured; letting in without a test run: %s" % _names(batch), flush=True)
-        _stop_if(told)
+        stop_if(told)
         _let_in(repo, state, heads, batch, tested=False)
 
 
@@ -224,8 +237,8 @@ def _test_and_let_in(repo, state, settings, batch, heads, told):
     """Test the whole batch. If it fails, halve until one draft is found that breaks what passed."""
     def test(number):
         print("Testing %s ..." % (_names(batch[:number]) or "%s itself" % repo.base), flush=True)
-        result = _test(repo, state, settings, heads[number], told)
-        _stop_if(told)  # nothing is let in or sent back after that
+        result = run_tests(repo, state, settings, heads[number], told)
+        stop_if(told)  # nothing is let in or sent back after that
         return result
 
     failed = test(len(batch))
@@ -251,7 +264,7 @@ def _test_and_let_in(repo, state, settings, batch, heads, told):
                 "what the tests need, then run veto merge again. If one of the waiting branches is the "
                 "repair, the owner can let it in first: veto allow <branch>.\n%sTest output: %s\n%s"
                 % (repo.base, repo.base, alone.note + "\n" if alone.note else "", alone.log,
-                   "\n".join(_tail(alone.log))))
+                   "\n".join(log_tail(alone.log))))
     _refuse(state, batch[failing - 1], "tests", [failed.note] if failed.note else [], failed.log)
 
 
@@ -270,13 +283,13 @@ def _names(entries):
 
 
 @contextlib.contextmanager
-def _stoppable():
+def stoppable():
     """While this lasts, Ctrl-C and SIGTERM are only noted, in the list it gives.
 
     An exception raised by the signal itself could cut in between any two steps: between starting
     a process and writing it down, or in the middle of clearing up. So the work looks at the list
-    where it can stop cleanly, and whatever was noted is raised at the end. Signals are not masked:
-    the test commands would inherit that.
+    where it can stop cleanly (stop_if), and whatever was noted is raised as KeyboardInterrupt at
+    the end. Signals are not masked: the test commands would inherit that. For the main thread only.
     """
     told = []
     before = {number: signal.signal(number, lambda number, frame: told.append(number))
@@ -286,23 +299,42 @@ def _stoppable():
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-        _stop_if(told)
+        stop_if(told)
 
 
-def _stop_if(told):
+def stop_if(told):
+    """Raise KeyboardInterrupt if stoppable() noted a signal in the list `told`."""
     if told:
         raise KeyboardInterrupt
 
 
-def _kill(process):
-    """Stop the process group that `process` leads, whatever is still in it."""
+def kill_group(process):
+    """Stop the process group that `process` leads, whatever is still in it, and wait for `process`."""
     with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: PermissionError for the dead
         os.killpg(process.pid, signal.SIGKILL)
     process.wait()
 
 
-def _test(repo, state, settings, commit, told):
-    """Run `setup` and `test` on a fresh checkout of `commit`, writing all output to a log file."""
+def run_tests(repo, state, settings, commit, told):
+    """One full test run of `commit`: `setup`, then `test`, on a fresh temporary checkout.
+
+    Each command runs in a shell at the top of the checkout, without the GIT_ variables and without
+    input, in a process group of its own; all of them together have settings.test_minutes. Whatever
+    they started is stopped when the run is over. All output goes to a new log in .shared_agent/logs.
+
+    Call while holding state.lock(): the checkout is written down as one of veto merge's, which the
+    next holder of the lock clears away if a cut leaves it behind.
+
+    Args:
+        settings: what config.load() gives.
+        told: the list that stoppable() gives.
+
+    Returns:
+        A Run.
+
+    Raises:
+        KeyboardInterrupt: a signal was noted in `told`.
+    """
     folder = repo.root / ".shared_agent" / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / ("%s-%s.log" % (timestamp().replace(":", ""), commit[:12]))
@@ -312,7 +344,7 @@ def _test(repo, state, settings, commit, told):
         try:
             deadline = time.monotonic() + settings.test_minutes * 60
             for command in settings.setup + settings.test:
-                _stop_if(told)
+                stop_if(told)
                 output.write(("$ %s\n" % command).encode())
                 output.flush()
                 # A group of its own, so that everything the command starts can be stopped with it.
@@ -320,7 +352,7 @@ def _test(repo, state, settings, commit, told):
                                            stdout=output, stderr=output, start_new_session=True)
                 started.append(process)
                 while process.poll() is None and time.monotonic() < deadline:
-                    _stop_if(told)
+                    stop_if(told)
                     time.sleep(POLL)
                 code = process.poll()
                 if code is None:
@@ -334,11 +366,12 @@ def _test(repo, state, settings, commit, told):
             return Run(True, str(log))
         finally:
             for process in started:  # only now: what setup started may be what the tests need
-                _kill(process)
+                kill_group(process)
 
 
-def _tail(path):
-    """The last lines of a log, without reading all of it."""
+def log_tail(path):
+    """The last TAIL_LINES lines of the log `path`, without reading all of it. A log that cannot be
+    read gives one line that says so."""
     try:
         with open(path, "rb") as file:
             file.seek(max(0, file.seek(0, os.SEEK_END) - 65536))
@@ -410,6 +443,6 @@ def _report(repo, state, mine, seen):
             print("  " + line)
         if back["log"]:
             print("Test output: %s\nIts last lines:" % back["log"])
-            for line in _tail(back["log"]):
+            for line in log_tail(back["log"]):
                 print("  " + line)
     return 1 if sent_back else 0

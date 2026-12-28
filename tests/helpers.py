@@ -138,6 +138,10 @@ class Project:
         with open(exclude, "a") as file:
             file.write(".shared_agent/\n")
 
+    def start_version(self, version="v1"):
+        """What `veto start` records: `version` is open, so veto merge takes work for it."""
+        self.state().append("start", version=version, owner="start", answer=None, no_look=True)
+
     def repo(self):
         return Repo(self.root)
 
