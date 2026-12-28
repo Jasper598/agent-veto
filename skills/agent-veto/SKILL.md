@@ -58,7 +58,7 @@ Inside Orca, start writers with `orca orchestration worker-start --worktree new-
 - Several features in one version: one `--feature '<name>=<branch>,<branch>'` for each, so that every branch that went in belongs to one.
 - `--name` is the title the owner sees in Orca's sidebar: write it in plain words in their language.
 - In Orca the command returns at once and Orca wakes you when an adviser is done. Without Orca it waits for the answers, up to an hour: run it in the background.
-- An adviser that failed, or has not answered after an hour: the same `veto look` with `--next`.
+- An adviser that failed, or has not answered after an hour: the same `veto look` with `--next` and without `--feature`.
 - When all have answered, tell the owner every point in plain words, leaving none out, most serious first: what happens if it stays and what you recommend. Attach the adviser's own text, unchanged. The owner picks.
 - Then remove the advisers' workspaces with the `orca worktree rm` commands that `veto status` prints.
 

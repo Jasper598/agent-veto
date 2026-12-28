@@ -238,7 +238,7 @@ class Updates(helpers.TestCase):
         self.assertIn("Updating first is recommended", said)
 
     def test_pre_releases_and_other_tags_do_not_count(self):
-        said = self.advice(self.releases("v0.1.0", "v0.0.9", "v0.2.0-rc1", "v1", "2.0.0", "release/v3.0.0"))
+        said = self.advice(self.releases("v0.1.0", "v0.0.9", "v9.0.0-rc1", "v1", "2.0.0", "release/v3.0.0"))
         self.assertEqual(said, "veto %s is the newest version; there is no update." % vetolib.VERSION)
 
     def test_an_address_that_cannot_be_read(self):
