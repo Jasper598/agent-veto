@@ -6,10 +6,14 @@ are both in vetolib/install.py. args has .command, .repository and:
     uninstall:        .yes (bool)
     merge:            .branches (list of names, possibly empty)
     allow:            .branch (name or None), exactly one of .item (str) and .said (str), and .outside (bool)
+    look:             .what ("plan" or "code"), .version, .feature (list of the --feature texts, possibly
+                      empty), .next (bool) and .name (str or None)
+    start:            .version, exactly one of .item (str) and .said (str), and .no_look (bool)
+    release:          .version, at most one of .item (str) and .said (str), and .no_look (bool)
     status:           nothing more
 
-merge, allow, init --yes and uninstall --yes go into safe mode (vetolib/safe_mode.py) on an error
-that veto did not foresee.
+merge, allow, look, start, release, init --yes and uninstall --yes go into safe mode
+(vetolib/safe_mode.py) on an error that veto did not foresee.
 
 This file keeps to old syntax so that an old Python can still say what is wrong.
 """
@@ -28,7 +32,7 @@ try:
     import os
     import traceback
 
-    from vetolib import allow, door, install, merge, safe_mode, status, updates
+    from vetolib import allow, door, install, look, merge, release, safe_mode, start, status, updates
     from vetolib.repo import Attention, Repo
     from vetolib.state import State
 except Exception:  # never 1, which would blame a change for this
@@ -38,7 +42,10 @@ except Exception:  # never 1, which would blame a change for this
                      "skill again. No change is to blame.\n")
     sys.exit(2)
 
-COMMANDS = {"init": install, "uninstall": install, "merge": merge, "allow": allow, "status": status}
+COMMANDS = {"init": install, "uninstall": install, "merge": merge, "allow": allow, "look": look, "start": start,
+            "release": release, "status": status}
+# These change things whatever their options: they stop in safe mode, and a fault in them leads into it.
+CHANGING = ("merge", "allow", "look", "start", "release")
 
 
 def parse(argv):
@@ -65,6 +72,22 @@ def parse(argv):
     word.add_argument("--said", metavar="TEXT", help="the owner's own words")
     allow.add_argument("--outside", action="store_true",
                        help="claim the commits that are on the main branch without having come through the door")
+    look = commands.add_parser("look", help="another AI looks at the plan or the code of a version", **exact)
+    look.add_argument("what", choices=("plan", "code"))
+    look.add_argument("version")
+    look.add_argument("--feature", action="append", default=[], metavar="TEXT",
+                      help="for code, once for each feature: '<name>=<branch>,<branch>'")
+    look.add_argument("--next", action="store_true", help="ask the next adviser what the last one did not answer")
+    look.add_argument("--name", metavar="TEXT", help="the name the owner sees in Orca's sidebar")
+    start = commands.add_parser("start", help="start a version, on the owner's word", **exact)
+    release = commands.add_parser("release", help="list what a version holds, and tag it on the owner's word",
+                                  **exact)
+    for command, required in ((start, True), (release, False)):
+        command.add_argument("version")
+        word = command.add_mutually_exclusive_group(required=required)
+        word.add_argument("--item", metavar="N", help="the Orca item that holds the owner's answer")
+        word.add_argument("--said", metavar="TEXT", help="the owner's own words")
+        command.add_argument("--no-look", action="store_true", help="the owner says that no look is needed")
     commands.add_parser("status", help="the door, the queue and what to do next", **exact)
     return parser.parse_args(argv)
 
@@ -87,7 +110,7 @@ def _check_door(repo, command):
 
 def _changes(args):
     """True for a command that changes things: only such a one leads into safe mode."""
-    return args.command in ("merge", "allow") or args.command in ("init", "uninstall") and args.yes
+    return args.command in CHANGING or args.command in ("init", "uninstall") and args.yes
 
 
 def _run(args):
@@ -95,7 +118,7 @@ def _run(args):
     try:
         command = COMMANDS[args.command]
         repo = Repo(args.repository)
-        if args.command in ("merge", "allow"):
+        if args.command in CHANGING:
             safe_mode.require_none(repo)  # before anything is looked at, written or queued
         elif args.command == "status":
             safe = safe_mode.current(repo)

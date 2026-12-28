@@ -14,7 +14,7 @@ from vetolib.repo import Attention
 class Said(helpers.TestCase):
     def test_the_words_are_kept_exactly_and_have_no_number(self):
         words = "  行，放进去吧\nand the tests too  "
-        self.assertEqual(owner.read(Namespace(said=words, item=None), self.folder), (words, None, ()))
+        self.assertEqual(owner.read(Namespace(said=words, item=None), self.folder), (words, None, (), None))
 
     def test_empty_words_are_refused(self):
         for words in ("", "  \n"):
@@ -35,7 +35,7 @@ class Item(helpers.TestCase):
                          said("agent says yes", "e4", actor="agent", at=4),
                          said("status of the owner", "e5", kind="status", at=5),
                          {"id": "e6", "kind": "closed", "actor": {"kind": "owner"}, "data": {}, "at": 6})
-        self.assertEqual(self.read(), ("Go ahead", "7:e3", ("Let login in?",)))
+        self.assertEqual(self.read(), ("Go ahead", "7:e3", ("Let login in?",), 0.003))
         self.assertEqual(self.orca.calls(), ["bot item show 7 --json"])
 
     def test_an_answer_to_an_earlier_question_does_not_stand_in_for_the_latest_one(self):
@@ -48,7 +48,7 @@ class Item(helpers.TestCase):
         with self.assertRaisesRegex(Attention, "has not answered the latest question"):
             self.read()
         self.orca.events(*first, second, said("Yes, search too", "e4", answers="e3", at=4))
-        self.assertEqual(self.read(), ("Yes, search too", "7:e4", ("Let search in?",)))
+        self.assertEqual(self.read(), ("Yes, search too", "7:e4", ("Let search in?",), 0.004))
         self.orca.events(*first, second, said("search is fine", "e5", answers=None, at=5))
         self.assertEqual(self.read().words, "search is fine")
 
@@ -59,7 +59,11 @@ class Item(helpers.TestCase):
 
     def test_a_comment_of_the_owners_own_has_no_question(self):
         self.orca.events(asked("Let login in?"), said("Merge my change", answers=None))
-        self.assertEqual(self.read("#7"), ("Merge my change", "7:e2", ()))
+        self.assertEqual(self.read("#7"), ("Merge my change", "7:e2", (), 0.002))
+
+    def test_the_time_is_that_of_the_event_in_seconds(self):
+        self.orca.events(said("yes", answers=None, at=1766000000123))
+        self.assertEqual(self.read().at, 1766000000.123)
 
     def test_no_answer_yet(self):
         self.orca.events(asked("Let login in?"), said("I would", actor="agent"))
@@ -93,6 +97,15 @@ class Item(helpers.TestCase):
         os.environ.pop("ORCA_CLI_COMMAND")  # FakeOrca's patch puts the environment back
         with mock.patch.dict(os.environ, PATH="%s%s%s" % (self.orca.folder, os.pathsep, os.environ["PATH"])):
             self.assertEqual(self.read().words, "yes")
+
+
+class After(unittest.TestCase):
+    def test_an_answer_has_to_be_later_than_what_the_owner_is_to_see(self):
+        owner.require_after(owner.Answer("yes", "7:e2", (), 100.5), 100.0, "the list")
+        owner.require_after(owner.Answer("yes", None), 100.0, "the list")  # --said has no time
+        for at in (100.0, 99.0):
+            with self.assertRaisesRegex(Attention, "7:e2 is older than the list: the owner had not seen it"):
+                owner.require_after(owner.Answer("yes", "7:e2", (), at), 100.0, "the list")
 
 
 class Once(helpers.TestCase):

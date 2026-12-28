@@ -121,6 +121,31 @@ class NobodyIsBlamed(merge_helpers.ShopCase):
         self.assertEqual(answers(done.stdout), {"x": "still waiting in the queue"})
 
 
+class NoVersionIsOpen(merge_helpers.ShopCase):
+    def test_nothing_is_queued(self):
+        project = self.shop(version=None)
+        project.work("x", good("x"))
+        done = self.merge(project, "x", "no-such-branch", code=2)
+        self.assertIn("no version is open, so veto merge takes nothing in: nothing was queued.", done.stderr)
+        self.assertIn("veto start <version>", done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual((waiting(project), backs(project), self.runs()), ([], [], 0))
+
+    def test_what_is_queued_stays_when_the_version_is_released_before_its_turn(self):
+        project = self.shop()
+        project.work("x", good("x"))
+        with project.state().lock():
+            process = self.start(project, "x")
+            self.queued(process)  # the version was open when it handed in
+            project.state().append("release", version="v1", main=project.rev(), owner="go", answer=None,
+                                   no_look=True, message="v1")
+        out, err = self.end(process, code=2)
+        self.assertIn("what is waiting stays in the queue", err)
+        self.assertEqual(answers(out), {"x": "still waiting in the queue"})
+        self.assertEqual((waiting(project), backs(project), self.runs()), (["x"], [], 0))
+        self.assert_clean(project)
+
+
 class TheOwnersWork(merge_helpers.ShopCase):
     def kept(self, project, path, mine, named=True):
         """`veto merge x` stops, saying why, and the owner's file `path` still holds `mine`."""
