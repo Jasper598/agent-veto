@@ -3,6 +3,9 @@
 It moves nothing and runs no tests. It writes only what every command writes: a missing hook, and
 the record of a move that a power cut left unrecorded.
 
+What to do next is the table in handbook 4.7, read from the top: what is left unfinished with the
+door, the settings, the main branch or the queue comes first; after that, where the version stands.
+
 In safe mode veto.py has said so before this runs; the only thing to do next is then to tell the
 owner and wait.
 """
@@ -11,7 +14,7 @@ import os
 import shlex
 import sys
 
-from vetolib import config, door, install, safe_mode
+from vetolib import config, door, install, safe_mode, versions
 from vetolib.merge import REASONS
 from vetolib.repo import Attention
 from vetolib.state import State
@@ -58,6 +61,9 @@ def run(repo, args):
         waiting, gone = state.still_waiting()
         back = _sent_back(repo, record, main, waiting)
         _show_main(repo, record)
+        _show_version(repo, record)
+        if not safe:  # there, nothing is to be changed
+            _show_workspaces(repo, record)
         _show_waiting(repo, waiting)
         _show_gone(gone)
         _show_back(back)
@@ -67,7 +73,7 @@ def run(repo, args):
         if safe:
             _show_next_in_safe_mode(repo, outside, left)
         else:
-            _show_next(repo, alone, fault, bad_settings, outside, left, waiting, back)
+            _show_next(repo, record, alone, fault, bad_settings, outside, left, waiting, back)
     if wrong:
         sys.stdout.flush()
         raise Attention("%s. See above for what to do." % " and ".join(wrong))
@@ -213,6 +219,69 @@ def _show_left(repo, left):
                                                                repo.base))
 
 
+# --- the version and the advice on it
+
+
+def _show_version(repo, record):
+    start = versions.last_start(record)
+    if start is None:
+        new = versions.new_plans(repo, record)
+        print("\nversion: none is open%s" % ("" if new else ", and there is no new plan"))
+        for version in new:
+            print("  new plan %s: %s" % (version, _plan_look_words(repo, record, version)))
+        return
+    print("\nversion: %s is open since %s" % (start["version"], _when(start["at"])))
+    look = versions.last_look(record, "code", start["version"])
+    if look is None:
+        print("  its code has not been looked at yet")
+        return
+    print("  look at its code, asked on %s:" % _when(look["at"]))
+    for part in look["parts"]:
+        answer = ("answered in %s" % part["answer_file"] if versions.part_answered(repo, part)
+                  else "not answered yet")
+        print("    %s: %s" % (part.get("feature") or "all of it", answer))
+
+
+def _plan_look_words(repo, record, version):
+    look = versions.latest_plan_look(repo, record, version)
+    if look is None:
+        return "not looked at yet"
+    if look.answered:
+        return "looked at, see %s" % look.path.relative_to(repo.root)
+    asked = versions.last_look(record, "plan", version)
+    return "look number %d is not answered yet%s" % (look.number,
+                                                     ", asked on %s" % _when(asked["at"]) if asked else "")
+
+
+def _finished_workspaces(repo, record):
+    """The workspaces on disk of looks that are over (handbook 4.3): those of answered parts, and
+    those of rounds that a later one replaced. Never one in which a part of a latest round waits."""
+    over, busy = [], set()
+    for what, version in dict.fromkeys((e["what"], e["version"]) for e in record if e["kind"] == "look"):
+        looks = versions.looks_of(record, what, version)
+        for look in looks:
+            for part in look["parts"]:
+                place = part.get("workspace")
+                if not place:
+                    continue
+                if look is not looks[-1] or versions.part_answered(repo, part):
+                    over.append(place)
+                else:
+                    busy.add(place)
+    return [place for place in dict.fromkeys(over) if place not in busy and os.path.exists(place)]
+
+
+def _show_workspaces(repo, record):
+    places = _finished_workspaces(repo, record)
+    if places:
+        print("\nworkspaces of finished looks (pass their answers on first, then remove them):")
+        for place in places:
+            print("  orca worktree rm --worktree %s --delete-branch" % shlex.quote("path:" + place))
+
+
+# --- what to do
+
+
 def _git_in(folder):
     return "git -C " + shlex.quote(str(folder))
 
@@ -265,7 +334,7 @@ def _in_the_way(repo, outside):
     return sorted(set(found))
 
 
-def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_back):
+def _show_next(repo, record, alone, fault, bad_settings, outside, left, waiting, sent_back):
     steps = []
     if not alone:
         steps.append("Wait for the running command to finish, then run veto status again.")
@@ -290,6 +359,9 @@ def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_ba
         steps.append("Before anything else goes in, above all before any veto allow, clear what the refused "
                      "git merge left. It keeps what the owner has not committed, or refuses:\n      "
                      "%s read-tree -m -u %s %s" % (_git_in(repo.home()), left[1], repo.branch_tip(repo.base)))
+    no_version = versions.open_version(record) is None
+    if no_version and (waiting or sent_back):
+        steps += _open_a_version_first(repo, record)
     for back, tip in sent_back:
         branch = back["branch"]
         if tip != back["commit"]:
@@ -300,11 +372,80 @@ def _show_next(repo, alone, fault, bad_settings, outside, left, waiting, sent_ba
                          "When that is done: veto merge %s"
                          % (branch, REASONS[back["why"]][1], shlex.quote(branch)))
     if waiting and alone:
-        steps.append("Run veto merge: it tests what is waiting and lets in what passes.")
+        steps.append("%s veto merge: it tests what is waiting and lets in what passes."
+                     % ("Once a version is open, run" if no_version else "Run"))
     if not steps:
-        steps.append("Nothing is waiting and nothing needs fixing. Give out the next task, if there is one; "
-                     "when its writer has committed: veto merge <branch>")
+        steps.append(_next_for_version(repo, record))
     _print_next(steps)
+
+
+def _open_a_version_first(repo, record):
+    """What comes before anything can go in while no version is open."""
+    steps = []
+    release = versions.pending_release_tag(repo, record)
+    if release:  # first: a new start would leave the tag unmade
+        steps.append(_make_the_tag(release))
+    new = versions.new_plans(repo, record)
+    name = new[0] if new else "<version>"
+    steps.append("No version is open, so veto merge takes nothing in. Get the owner's yes and run veto start %s "
+                 "--item <n> (or --said '<their exact words>') before any veto merge. It needs %s/%s.md and an "
+                 "answered veto look plan %s, unless the owner says that no look is needed: --no-look."
+                 % (name, versions.PLANS, name, name))
+    return steps
+
+
+def _make_the_tag(release):
+    return ("The release of %s is on record, but its tag is not made yet. Run veto release %s, which makes it."
+            % (release["version"], release["version"]))
+
+
+def _next_for_version(repo, record):
+    """The rows of the table below the first, for when nothing is left unfinished."""
+    release = versions.pending_release_tag(repo, record)
+    if release:
+        return _make_the_tag(release)
+    version = versions.open_version(record)
+    return _next_while_open(repo, record, version) if version else _next_to_open(repo, record)
+
+
+def _next_while_open(repo, record, version):
+    preview = versions.last_preview(record)
+    # Before the look: a list made with --no-look needs none.
+    if preview and preview["main"] == repo.branch_tip(repo.base):
+        shown = "".join("\n" + ("      " + line).rstrip() for line in preview["shown"].splitlines())
+        return ("Show the owner everything on the list below, which veto release %s made on %s. When they agree: "
+                "veto release %s --item <n> (or --said '<their exact words>')%s"
+                % (version, _when(preview["at"]), version, shown))
+    look = versions.last_look(record, "code", version)
+    if look is None:
+        return ("Give out the tasks of %s that are left, and let their work in with veto merge <branch>. Once all "
+                "of it is in main: veto look code %s" % (version, version))
+    if versions.unanswered(repo, look):
+        return _wait_for("code", version)
+    return ("Tell the owner every point of the advice on the code of %s, with the adviser's own text. The AI that "
+            "wrote a part changes what the owner picks, then veto merge. After that: veto release %s"
+            % (version, version))
+
+
+def _next_to_open(repo, record):
+    new = versions.new_plans(repo, record)
+    if not new:
+        return "Write the plan of the next version: %s/<version>.md" % versions.PLANS
+    version = new[0]
+    look = versions.latest_plan_look(repo, record, version)
+    if look is None:
+        return ("Run veto look plan %s. Only if the owner chose to skip that look: veto start %s --no-look, with "
+                "--item <n> or --said '<their exact words>'" % (version, version))
+    if not look.answered:
+        return _wait_for("plan", version)
+    return ("Tell the owner every point of the advice on the plan of %s, with the adviser's own text (%s), and "
+            "change the plan as they decide. Once they agree: veto start %s --item <n> (or --said '<their exact "
+            "words>')" % (version, look.path.relative_to(repo.root), version))
+
+
+def _wait_for(what, version):
+    return ("Wait for the look at the %s of %s. If its adviser failed, or an hour has passed since it was asked: "
+            "veto look %s %s --next" % (what, version, what, version))
 
 
 def _show_next_in_safe_mode(repo, outside, left):

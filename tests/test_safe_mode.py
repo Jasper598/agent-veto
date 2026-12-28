@@ -557,7 +557,8 @@ class SecondLook(Commands):
         self.assertIn("waiting to go in (1):", out)
         self.assertIn(gone, out)
         out = self.end(project)
-        self.assertIn("veto has left safe mode. Waiting to go in (1): login.", out)
+        self.assertIn("veto has left safe mode. Waiting to go in (1): login. Run veto status to see what is next.",
+                      out)
         self.assertIn(gone, out)
         out = self.veto(project, "uninstall")
         listed = out.split("Uninstalling would:")[0]

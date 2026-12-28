@@ -439,9 +439,9 @@ def _install(repo, args):
             safe_mode.leave(repo)
     print("\ndoor: locked")
     if words:
-        print("veto has left safe mode. %s" % (
+        print("veto has left safe mode. %s Run veto status to see what is next." % (
             "Nothing is waiting to go in." if not waiting else
-            "Waiting to go in (%d): %s. Run veto merge." % (len(waiting), ", ".join(e["branch"] for e in waiting))))
+            "Waiting to go in (%d): %s." % (len(waiting), ", ".join(e["branch"] for e in waiting))))
         _print_gone(gone)
     return 0
 
