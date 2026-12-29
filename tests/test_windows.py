@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import helpers
+from stand_ins import only_these_clis, only_tools
 from vetolib import agents, door, install, look, osutil, panel, proc, status, updates
 from vetolib.repo import Attention
 from vetolib.state import replace_file
@@ -327,7 +328,8 @@ class Keys(Case):
     def test_the_tools_that_say_what_they_have_do_not_see_it(self):
         self.tool(self.folder / "clis", "opencode", OPENCODE)
         project = self.project_with_a_key({"agent": "claude", "model": "m"})
-        with self.environment(path=self.folder / "clis", **{KEY: "placeholder"}):
+        # Nothing else on PATH: the catalog asks every tool that it finds there, one installed here too.
+        with self.environment(PATH=only_tools(self.folder / "clis"), **{KEY: "placeholder"}):
             catalog = agents.discover_catalog(project.repo())
         [opencode] = [entry for entry in catalog["installed"] if entry["agent"] == "opencode"]
         self.assertEqual([model["id"] for model in opencode["models"]], ["test/clean"])
@@ -421,6 +423,33 @@ class Veto(Case):
         self.assertIn("door: locked", self.done(project.veto("status")))
         self.done(project.veto("uninstall", "--yes"))
         self.assertFalse((project.root / ".git/agent-veto").exists())
+
+    def test_the_door_holds_and_lets_in_where_git_turns_line_ends_into_crlf(self):
+        only_these_clis(self, "claude")
+        project = self.project({"price.py": "PRICE = 1\n"}, door=False)
+        project.git("config", "core.autocrlf", "true")  # Git for Windows offers that as it is installed
+        (project.root / "price.py").unlink()
+        project.git("checkout", "--quiet", "--", "price.py")  # checked out as such a repository has it
+        self.assertEqual((project.root / "price.py").read_bytes(), b"PRICE = 1\r\n")
+        # The temporary checkout that the tests run in has it so too.
+        project.configure(test=[helpers.python_command(
+            "import sys; sys.exit(open('price.py', 'rb').read() != b'PRICE = 1\\r\\n')")])
+        self.done(project.veto("init", "--yes"))
+        project.start_version()
+        before = project.rev()
+        project.write("price.py", "PRICE = 2\r\n")
+        refused = project.git("commit", "--quiet", "--all", "-m", "by hand", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("agent-veto:", refused.stderr)
+        project.git("checkout", "--quiet", "HEAD", "--", "price.py")
+        project.work("login", {"login.py": "L = 1\n"})
+        refused = project.git("update-ref", "refs/heads/main", "login", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("agent-veto:", refused.stderr)
+        self.assertEqual(project.rev(), before)
+        self.assertIn("login: in", self.done(project.veto("merge", "login")))
+        self.assertEqual((project.root / "login.py").read_bytes(), b"L = 1\r\n")
+        self.assertEqual(project.git("status", "--porcelain"), "")
 
     def test_the_owners_exclude_lines_stay_byte_for_byte(self):
         project = self.project(door=False)

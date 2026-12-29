@@ -46,7 +46,9 @@ class NamesPlansAndTags(Case):
         for name, content in (("empty", ""), ("blank", "  \n\t\n"), ("latin", b"\xe9\n")):
             self.write("plans/%s.md" % name, content)
         for name, said in (("v2", "there is no plan for v2"), ("empty", "is empty"), ("blank", "is empty"),
-                           ("latin", "cannot be read"), ("v" * 300, "cannot be read"), ("../v1", "cannot name")):
+                           ("latin", "cannot be read"), ("../v1", "cannot name"),
+                           # Too long for a file name: Windows says that there is none of that name.
+                           ("v" * 300, "there is no plan" if helpers.WINDOWS else "cannot be read")):
             with self.subTest(name=name), self.assertRaisesRegex(Attention, said):
                 versions.plan(self.repo, name)
 
@@ -135,7 +137,7 @@ class WhatCameIn(Case):
 
     def test_the_commits_that_came_in_and_those_that_came_in_untested(self):
         project, record = self.project_, self.project_.state().entries
-        project.configure(test=["true"])
+        project.configure(test=["exit 0"])
         project.start_version()
         begin = project.rev()
         project.work("a", {"a.txt": "a\n"}, "Add a")

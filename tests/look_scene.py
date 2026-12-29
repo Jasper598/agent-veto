@@ -7,20 +7,17 @@ Orca. The stand-ins note what they got, and the model name says what a codex or 
     silent   gives nothing               errors  claude says is_error
     garbled  claude prints no JSON       picky   fails when it is shown search.py, else answers
     meets    answers only once a second one is running too
-    hangs    says so through the pipe named in the file "pipe", starts a child, and never ends
+    hangs    says so to the server whose port is in the file "pipe", starts a child, and never ends
 """
 
 import json
 import os
-import shlex
-import subprocess
-import sys
 from datetime import datetime, timedelta
-from pathlib import Path
 from unittest import mock
 
 import helpers
-from stand_ins import TOOLS, script, snapshot
+from stand_ins import only_tools, program, program_file, snapshot
+from vetolib import osutil
 
 PLAN = "Add search and login.\n"
 FILES = {"app.py": "VALUE = 1\n", "tests/test_app.py": "old\n", "tests/test_gone.py": "old\n",
@@ -28,13 +25,14 @@ FILES = {"app.py": "VALUE = 1\n", "tests/test_app.py": "old\n", "tests/test_gone
 NOT_OF_THIS_SESSION = ("ORCA_", "CLAUDE", "ANTHROPIC_")  # of the session that runs the tests
 
 CLI = r'''
-import json, os, subprocess, sys, time
+import json, os, socket, subprocess, sys, time
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-name, args = Path(__file__).name, sys.argv[1:]
+name, args = Path(__file__).stem, sys.argv[1:]
 model = args[args.index("-m" if name == "codex" else "--model") + 1]
 draft = Path(args[args.index("-o") + 1]) if name == "codex" else None
+sys.stdin.reconfigure(encoding="utf-8")  # as veto writes it, on Windows too
 prompt = sys.stdin.read()
 kept = ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "XDG_DATA_HOME")
 with open(here / "calls.jsonl", "a") as log:
@@ -63,9 +61,13 @@ if model == "meets":
         time.sleep(0.02)
     model = "answers"
 if model == "hangs":
-    pipe = os.open((here / "pipe").read_text(), os.O_WRONLY)
-    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], pass_fds=[pipe])
-    os.write(pipe, b"started\n")
+    port = int((here / "pipe").read_text())
+    line = socket.create_connection(("127.0.0.1", port))
+    child = ("import socket, time; line = socket.create_connection(('127.0.0.1', %d)); "
+             "line.sendall(b'child\\n'); line.recv(1); time.sleep(600)") % port
+    subprocess.Popen([sys.executable, "-c", child])
+    line.sendall(b"started\n")
+    line.recv(1)  # until the test has heard it
     time.sleep(600)
 elif model == "answers":
     say("Advice from %s %s\n" % (name, model))
@@ -88,6 +90,7 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
+sys.stdout.reconfigure(encoding="utf-8")  # as Orca does, on Windows too
 orca = json.loads((here / "orca.json").read_text())
 if args[:2] == ["repo", "list"]:
     if "--json" not in args:
@@ -103,8 +106,8 @@ if args[:2] != ["orchestration", "worker-start"]:
 record = Path(orca["repos"][0]["path"]) / ".git/agent-veto/log.jsonl"
 with open(here / "orca-calls.jsonl", "a") as log:
     log.write(json.dumps({"argv": args, "cwd": os.getcwd(),
-                          "spec": Path(args[args.index("--spec-file") + 1]).read_text(),
-                          "looks_on_record": record.read_text().count('"kind": "look"')}) + "\n")
+                          "spec": Path(args[args.index("--spec-file") + 1]).read_text(encoding="utf-8"),
+                          "looks_on_record": record.read_text(encoding="utf-8").count('"kind": "look"')}) + "\n")
 number = len((here / "orca-calls.jsonl").read_text().splitlines())
 how = orca["starts"][number - 1] if number <= len(orca["starts"]) else "ok"
 if how == "refused":
@@ -129,19 +132,17 @@ class LookCase(helpers.TestCase):
         super().setUp()
         self.fakes = self.folder / "fakes"
         self.fakes.mkdir()
-        for name, target in TOOLS.items():
-            (self.fakes / name).symlink_to(target)
+        path = only_tools(self.fakes)
         self.stand_in("codex", "claude", "orca")
         environment = {name: value for name, value in os.environ.items() if not name.startswith(NOT_OF_THIS_SESSION)}
-        environment.update(PATH=str(self.fakes), ORCA_CLI_COMMAND=str(self.fakes / "orca"))
+        environment.update(PATH=path, ORCA_CLI_COMMAND=str(program_file(self.fakes, "orca")))
         patch = mock.patch.dict(os.environ, environment, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
 
     def stand_in(self, *names):
         for name in names:
-            path = script(self.fakes / name, "")
-            path.write_text("#!%s\n%s" % (sys.executable, ORCA if name == "orca" else CLI))
+            program(self.fakes, name, ORCA if name == "orca" else CLI)
 
     def in_orca(self, project, *starts, repos=None, no_json=False):
         """This session is Orca's, which knows `repos` (the project by default); `starts` says in turn
@@ -154,7 +155,7 @@ class LookCase(helpers.TestCase):
 
     # --- the project
 
-    def scene(self, advisers=("codex answers",), test=("true",), **settings):
+    def scene(self, advisers=("codex answers",), test=("exit 0",), **settings):
         """A project with the plan of v1. Advisers are "<agent> <model>"; tests are a shell command."""
         project = self.project(FILES)
         named = [{"agent": a.split()[0], "model": a.split()[1], "effort": "high"} for a in advisers]
@@ -191,7 +192,7 @@ class LookCase(helpers.TestCase):
         return project.root / ".shared_agent" / "looks" / "v1"
 
     def task(self, project, name):
-        return (self.looks_folder(project) / (name + ".task.md")).read_text()
+        return (self.looks_folder(project) / (name + ".task.md")).read_text(encoding="utf-8")
 
     def record(self, project, kind="look"):
         return [entry for entry in project.state().entries() if entry["kind"] == kind]
@@ -214,14 +215,14 @@ class LookCase(helpers.TestCase):
     def age(self, project, seconds):
         """Make every look on record `seconds` older."""
         path = project.root / ".git" / "agent-veto" / "log.jsonl"
-        entries = [json.loads(line) for line in path.read_text().splitlines()]
+        entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         for entry in entries:
             if entry["kind"] == "look":
                 at = datetime.fromisoformat(entry["at"]) - timedelta(seconds=seconds)
                 entry["at"] = at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        path.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
 
 
 def removal(folder):
     """The command that veto prints to remove the workspace `folder`."""
-    return "orca worktree rm --worktree %s --delete-branch" % shlex.quote("path:%s" % folder)
+    return "orca worktree rm --worktree %s --delete-branch" % osutil.quote("path:%s" % folder)

@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "agent-veto" / "scripts"))
 
 import veto  # noqa: E402
+from vetolib import proc  # noqa: E402
 from vetolib.state import State  # noqa: E402
 
 left = int(os.environ["CUT_AFTER"])
@@ -33,15 +34,20 @@ def changed(what):
     os.write(notes, (what + "\n").encode())
     left -= 1
     if not left:
-        for process in running:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+        stopped, running[:] = list(running), []  # their end is no change any more
+        for process in stopped:
+            if os.name == "nt":
+                proc.kill_group(process)  # as veto stops them: Windows has no groups to signal
+            else:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
         os._exit(9)
 
 
 def git_command(command):
     """"git <name>" for a Git command that changes something, else None."""
-    if not isinstance(command, list) or command[0] != "git":
+    # On Windows veto names Git by the whole path of git.exe.
+    if not isinstance(command, list) or os.path.basename(command[0]).lower() not in ("git", "git.exe"):
         return None
     words = command[1:]
     while words[0] in ("-c", "--no-optional-locks", "--literal-pathspecs"):
@@ -79,7 +85,8 @@ def of_path(name, which):
 def new_file(path, flags, *args, **options):
     """Words for a file that has just been made, except where Python tries out the temporary folder."""
     path = os.fspath(path)
-    if flags & os.O_CREAT and flags & os.O_EXCL and os.path.dirname(path) != os.environ["TMPDIR"]:
+    if flags & os.O_CREAT and flags & os.O_EXCL and \
+            os.path.normcase(os.path.dirname(path)) != os.path.normcase(os.environ["TMPDIR"]):
         return "new file " + os.path.basename(os.path.dirname(path))
     return None
 

@@ -1,9 +1,6 @@
 """`veto merge`: several at once, and test processes that have to be stopped."""
 
-import os
-import shlex
 import signal
-import sys
 import unittest
 
 import helpers
@@ -12,8 +9,8 @@ from merge_helpers import BROKEN, answers, backs, good, waiting
 
 # `veto merge slow`, with a signal that arrives at exactly one chosen moment.
 SIGNALLED = """
-import os, runpy, subprocess, sys
-from vetolib import merge, state
+import os, runpy, signal, subprocess, sys, time
+from vetolib import merge, proc, state
 from vetolib.repo import Repo
 number, moment, mark = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
@@ -25,16 +22,23 @@ def signal_after(owner, name, wanted, nth=1, first=lambda: None):
             seen.append(None)
             if len(seen) == nth:
                 first()
-                os.kill(os.getpid(), number)
+                signal.raise_signal(number)  # os.kill() would end the process outright on Windows
         return result
     setattr(owner, name, signalled)
 
 def is_note(args, options):
     return args[0].parent.name == "checkouts"
 
+def until_it_runs():  # until the command has a child of its own
+    while not os.path.exists(mark):
+        time.sleep(0.01)
+
 if moment == "the command has started, Popen has not returned":
-    signal_after(subprocess.Popen, "__init__", lambda args, options: mark in str(args[1]),  # the test command
-                 first=lambda: open(mark).read())  # until it has a child of its own
+    if os.name == "nt":  # a command starts suspended there: it runs once proc.popen() has put it in its job
+        signal_after(proc, "popen", lambda args, options: mark in args[0], first=until_it_runs)
+    else:
+        signal_after(subprocess.Popen, "__init__", lambda args, options: mark in str(args[1]),  # the test command
+                     first=until_it_runs)
 elif moment == "the checkout to combine in is on record, not yet made":
     signal_after(state, "_write_json", is_note)
 elif moment == "the checkout to test in is on record, not yet made":
@@ -51,7 +55,7 @@ runpy.run_path(os.path.join(os.path.dirname(merge.__file__), "..", "veto.py"), r
 class OneAfterAnother(merge_helpers.ShopCase):
     def setUp(self):
         super().setUp()
-        self.gate = merge_helpers.Gate(self.folder)
+        self.gate = merge_helpers.Gate(self)
 
     def held(self, project, name):
         """Start `veto merge name` and stop it in the middle of its test run."""
@@ -151,25 +155,28 @@ class OneAfterAnother(merge_helpers.ShopCase):
 class TestProcesses(merge_helpers.ShopCase):
     def setUp(self):
         super().setUp()
-        self.alive = merge_helpers.Pipe(self.folder / "alive")
-        self.hang = "if [ -f hang ]; then %s; fi" % self.alive.hang()
+        self.alive = merge_helpers.Pipe(self)
+        self.hang = self.alive.hang("--when", "hang")  # in the branches that have a file "hang"
 
     def test_too_slow_stops_the_command_and_its_children_and_sends_back(self):
-        project = self.shop(test=[self.hang, merge_helpers.CHECKS], test_minutes=0.05)
+        minutes = 0.15 if helpers.WINDOWS else 0.05  # programs take longer to start on Windows
+        project = self.shop(test=[self.hang, merge_helpers.CHECKS], test_minutes=minutes)
         project.work("a", good("a"))
         project.work("slow", {"hang": ""})
         done = self.merge(project, "a", "slow", code=1)
         self.assertEqual(answers(done.stdout), {"a": "in", "slow": "sent back: tests failed"})
         back = [e for e in project.state().entries() if e["kind"] == "back"][0]
         self.assertEqual(len(back["detail"]), 1)
-        self.assertIn("stopped after 0.05 minutes (test_minutes), while running: if", back["detail"][0])
+        self.assertIn("stopped after %g minutes (test_minutes), while running: %s" % (minutes, self.hang),
+                      back["detail"][0])
         self.assertIn(back["detail"][0], done.stdout)
         self.alive.started()
         self.alive.gone()
         self.assert_clean(project)
 
     def test_the_minutes_are_for_all_commands_together(self):
-        project = self.shop(setup=["sleep 1.2"], test=["sleep 1.2"], test_minutes=0.03)  # 1.8 seconds
+        sleep = helpers.python_command("import time; time.sleep(1.2)")
+        project = self.shop(setup=[sleep], test=[sleep], test_minutes=0.03)  # 1.8 seconds
         project.work("a", good("a"))
         done = self.merge(project, "a", code=2)  # main itself is as slow
         self.assertIn("test_minutes", done.stderr)
@@ -180,7 +187,7 @@ class TestProcesses(merge_helpers.ShopCase):
         project.work("slow", {"hang": ""})
         process = self.start(project, "slow")
         self.alive.started()
-        process.send_signal(number)
+        helpers.interrupt(process, number)  # either of the two is Ctrl-Break on Windows
         out, err = self.end(process, code=2)
         self.assertIn("stopped before it was done", err)
         self.assertNotIn("Traceback", err)
@@ -197,7 +204,6 @@ class TestProcesses(merge_helpers.ShopCase):
 
     def signalled(self, number, moment, test):
         """`veto merge slow` gets `number` at `moment`. Nothing may be left, and nothing decided."""
-        os.mkfifo(self.folder / "mark")
         project = self.shop(test=test)
         before = project.rev()
         project.work("slow", {"hang": ""})
@@ -212,11 +218,10 @@ class TestProcesses(merge_helpers.ShopCase):
         self.assertEqual((project.rev(), waiting(project), backs(project)), (before, ["slow"], []))
 
     def test_a_signal_while_a_command_is_being_started(self):
-        for number in (signal.SIGINT, signal.SIGTERM):
+        for number in (signal.SIGINT, signal.SIGTERM, *([signal.SIGBREAK] if helpers.WINDOWS else [])):
             with self.subTest(number=number):
                 self.setUp()
-                mark = shlex.quote(str(self.folder / "mark"))
-                command = "exec 9>%s; sleep 600 & echo started >&9; echo go > %s; wait" % (self.alive.quoted, mark)
+                command = self.alive.hang("--mark", self.folder / "mark")
                 self.signalled(number, "the command has started, Popen has not returned", [command])
                 self.alive.started()
                 self.alive.gone()
@@ -227,35 +232,34 @@ class TestProcesses(merge_helpers.ShopCase):
                        "the checkout to test in is on record, not yet made"):
             with self.subTest(moment=moment):
                 self.setUp()
-                self.signalled(signal.SIGTERM, moment, ["true"])
+                self.signalled(signal.SIGTERM, moment, ["exit 0"])
 
     def test_a_signal_lets_nothing_in_where_there_are_no_tests(self):
         self.signalled(signal.SIGTERM, "the checkout to combine in has just been made", [])
 
     def test_a_signal_while_clearing_up_after_a_run(self):
-        leave = "exec 9>%s; sleep 600 & echo started >&9" % self.alive.quoted
-        self.signalled(signal.SIGTERM, "the first process of a finished run has been stopped", [leave])
+        self.signalled(signal.SIGTERM, "the first process of a finished run has been stopped", [self.alive.leave()])
         self.alive.started()
         self.alive.gone()
 
+    @unittest.skipIf(helpers.WINDOWS, "Windows hands no signal handlers or blocked signals to programs")
     def test_the_test_commands_can_still_be_stopped_by_sigterm(self):
         code = ("import signal, sys; sys.exit(signal.getsignal(signal.SIGTERM) != signal.SIG_DFL or "
                 "bool(signal.pthread_sigmask(signal.SIG_BLOCK, [])))")
-        project = self.shop(test=["%s -c %s" % (shlex.quote(sys.executable), shlex.quote(code))])
+        project = self.shop(test=[helpers.python_command(code)])
         project.work("a", good("a"))
         self.merge(project, "a")
 
     def test_what_a_run_leaves_running_is_stopped(self):
-        left = "exec 9>%s; sleep 600 & echo started >&9" % self.alive.quoted
-        project = self.shop(test=[left])
+        project = self.shop(test=[self.alive.leave()])
         project.work("a", good("a"))
         self.merge(project, "a")
         self.alive.started()
         self.alive.gone()
 
     def test_what_setup_starts_is_still_there_for_the_tests(self):
-        pid = shlex.quote(str(self.folder / "pid"))
-        project = self.shop(setup=["sleep 600 & echo $! > " + pid], test=["kill -0 $(cat %s)" % pid])
+        beat = self.folder / "beat"
+        project = self.shop(setup=[self.alive.command("serve", beat)], test=[self.alive.command("served", beat)])
         project.work("a", good("a"))
         self.merge(project, "a")
 

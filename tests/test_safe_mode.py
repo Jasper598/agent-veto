@@ -20,7 +20,7 @@ import helpers
 import merge_helpers
 import vetolib
 from merge_helpers import good, waiting
-from stand_ins import FakeOrca, said, script, snapshot
+from stand_ins import FakeOrca, program, quiet, said, snapshot
 from vetolib import safe_mode, updates
 from vetolib import door
 from vetolib.repo import Attention, GitError, Unforeseen
@@ -28,6 +28,24 @@ from vetolib.repo import Attention, GitError, Unforeseen
 FAULT = Path(__file__).with_name("fault.py")
 
 FULL = OSError(errno.ENOSPC, "No space left on device")
+
+# Stand-ins for git. NOTE_ALL writes to the file SEEN what it was run with; NOTE_ASKED also names a release,
+# as git does, with a line that ends in LF alone on Windows too.
+NOTE_ALL = """
+import os, sys
+
+with open(SEEN, "w", encoding="utf-8", errors="replace") as seen:
+    seen.write("args: " + " ".join(sys.argv[1:]) + "\\n")
+    for item in os.environ.items():
+        seen.write("%s=%s\\n" % item)
+"""
+NOTE_ASKED = """
+import sys
+
+with open(SEEN, "w", encoding="utf-8") as seen:
+    seen.write("args: " + " ".join(sys.argv[1:]) + "\\n")
+sys.stdout.buffer.write(b"refs/tags/v99.0.0\\n")
+"""
 
 
 def fault(text="lost: the key"):
@@ -254,24 +272,25 @@ class Updates(helpers.TestCase):
     def test_no_published_place_yet(self):
         self.assertIn("no published place", self.advice(""))
 
-    def fake_git(self, script):
+    def fake_git(self, code):
+        """A `git` first on PATH that runs the Python `code`."""
         folder = self.folder / "bin"
         folder.mkdir()
-        (folder / "git").write_text("#!/bin/sh\n" + script)
-        (folder / "git").chmod(0o755)
+        program(folder, "git", code)
         return mock.patch.dict(os.environ, PATH=str(folder) + os.pathsep + os.environ["PATH"])
 
     def test_no_answer_in_time_is_given_up_with_everything_it_started(self):
         began = time.monotonic()
         # The sleeping child holds the output open, as git's https helper would.
-        with self.fake_git("sleep 30\n:\n"), mock.patch.object(updates, "TIMEOUT", 0.5):
+        child = "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        with self.fake_git(child), mock.patch.object(updates, "TIMEOUT", 0.5):
             said = self.advice("https://veto.invalid/veto.git")
         self.assertIn("could not check for updates", said)
         self.assertLess(time.monotonic() - began, 10)
 
     def test_nothing_of_the_caller_reaches_git(self):
         seen = self.folder / "seen"
-        with self.fake_git('{ echo "args: $*"; env; } > %s\n' % shlex.quote(str(seen))), \
+        with self.fake_git("SEEN = %r\n" % str(seen) + NOTE_ALL), \
                 mock.patch.dict(os.environ, GIT_ASKPASS="ask", SSH_ASKPASS="ask", GIT_CONFIG_COUNT="0",
                                 GIT_SSH_COMMAND="ssh"):
             self.advice("https://veto.invalid/veto.git")
@@ -280,7 +299,7 @@ class Updates(helpers.TestCase):
                                    "https://veto.invalid/veto.git")
         names = {line.split("=")[0] for line in lines[1:]}
         self.assertFalse(names & {"GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_COUNT", "GIT_SSH_COMMAND"})
-        for line in ("HOME=/dev/null", "XDG_CONFIG_HOME=/dev/null", "GIT_DIR=/dev/null",
+        for line in ("HOME=" + os.devnull, "XDG_CONFIG_HOME=" + os.devnull, "GIT_DIR=" + os.devnull,
                      "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"):
             self.assertIn(line, lines)
 
@@ -304,8 +323,7 @@ class Updates(helpers.TestCase):
                          ("0.5.0", "https://github.com/Jasper598/agent-veto.git"))
         seen = self.folder / "seen"
         # A git that only notes what it was asked: nothing goes online.
-        script = 'echo "args: $*" > %s\necho refs/tags/v99.0.0\n' % shlex.quote(str(seen))
-        with self.fake_git(script), self.published():
+        with self.fake_git("SEEN = %r\n" % str(seen) + NOTE_ASKED), self.published():
             said = updates.advice()
         self.assertEqual(seen.read_text(), "args: -c credential.helper= ls-remote --tags --refs %s\n"
                          % vetolib.RELEASES_URL)
@@ -337,7 +355,7 @@ class Commands(merge_helpers.ShopCase):
         clis = self.folder / "model clis"
         clis.mkdir()
         for name in ("claude", "codex"):
-            script(clis / name, "exit 0\n")
+            quiet(clis, name)
         patch = mock.patch.dict(os.environ, PATH=str(clis) + os.pathsep + os.environ["PATH"])
         patch.start()
         self.addCleanup(patch.stop)
@@ -353,8 +371,8 @@ class Commands(merge_helpers.ShopCase):
         return done.stdout + done.stderr
 
     def inject(self, project, *spoil, args, code=2):
-        done = subprocess.run([sys.executable, str(FAULT), *spoil, "--", *args], cwd=project.root, text=True,
-                              capture_output=True, stdin=subprocess.DEVNULL)
+        done = subprocess.run([sys.executable, str(FAULT), *spoil, "--", *args], cwd=project.root, encoding="utf-8",
+                              errors="replace", capture_output=True, stdin=subprocess.DEVNULL)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done.stdout + done.stderr
 
@@ -514,7 +532,8 @@ class SecondLook(Commands):
         first = subprocess.Popen(
             [sys.executable, str(FAULT), "before", "vetolib.repo:Repo.fast_forward", "RuntimeError",
              "hold", "vetolib.repo:Repo.fast_forward", str(go), "hold", "vetolib.safe_mode:_details",
-             str(collect), "--", "merge", "login"], cwd=project.root, text=True, stdin=subprocess.DEVNULL,
+             str(collect), "--", "merge", "login"], cwd=project.root, encoding="utf-8", errors="replace",
+             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(first.kill)
         self.wait_for(go.with_name("go.reached"))  # in the middle of its batch, holding the lock
@@ -691,7 +710,7 @@ class NotEntered(Commands):
             for both in (False, True):  # also with 2>&1
                 process = subprocess.Popen(
                     [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), *args], cwd=project.root,
-                    text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT if both else subprocess.PIPE)
                 process.stdout.close()
                 err = "" if both else process.stderr.read()
@@ -803,7 +822,8 @@ class Ending(Commands):
         self.assertNotIn("veto merge", steps)
         self.assertNotIn("veto allow --outside", steps)
         commands = "\n".join(line.strip() for line in steps.splitlines() if line.strip().startswith("git "))
-        subprocess.run(["sh", "-c", commands.replace(" && \\\n", " && ")], check=True, capture_output=True)
+        # sh, or cmd.exe on Windows, where the chain is printed as one line.
+        subprocess.run(commands.replace(" && \\\n", " && "), shell=True, check=True, capture_output=True)
         self.assertEqual(project.rev(), was)
         self.end(project)
 

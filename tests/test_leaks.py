@@ -1,7 +1,5 @@
 """vetolib/leaks.py, on real commits. The fake keys are put together while the test runs."""
 
-import os
-import sys
 import unittest
 
 import helpers
@@ -105,11 +103,25 @@ class Leaks(helpers.TestCase):
         self.project_.work("login", {"a.patch": text % (FAKE_KEY, FAKE_KEY)})
         self.assertEqual(self.found(), [("a.patch", 1, "AWS key"), ("a.patch", 6, "AWS key")])
 
+    def tree(self, files):
+        """The Git tree with {path: content}, made without files on disk: Windows and macOS take fewer names
+        for those than Git does."""
+        entries, below = [], {}
+        for path, content in files.items():
+            name, slash, rest = path.partition("/")
+            if slash:
+                below.setdefault(name, {})[rest] = content
+            else:
+                entries.append("100644 blob %s\t%s" % (self.project_.git("hash-object", "-w", "--stdin",
+                                                                         input=content), name))
+        entries += ["040000 tree %s\t%s" % (self.tree(inside), name) for name, inside in below.items()]
+        return self.project_.git("mktree", "-z", input="".join(entry + "\0" for entry in entries))
+
     def test_unusual_file_names(self):
-        names = ["a b/c d.txt", "价格 表.txt", 'say "x".txt', "tab\there.txt", "back\\slash.txt", "new\nline.txt"]
-        if sys.platform == "linux":
-            names.append(os.fsdecode(b"caf\xe9.txt"))
-        self.project_.work("login", {name: FAKE_KEY for name in names} | {"odd dir/ta\tb.pem": ""})
+        names = ["a b/c d.txt", "价格 表.txt", 'say "x".txt', "tab\there.txt", "back\\slash.txt", "new\nline.txt",
+                 b"caf\xe9.txt".decode("utf-8", "surrogateescape")]  # not UTF-8
+        tree = self.tree({name: FAKE_KEY for name in names} | {"odd dir/ta\tb.pem": "", "a.txt": "one\ntwo\n"})
+        self.project_.git("branch", "login", self.project_.git("commit-tree", tree, "-p", "main", "-m", "odd names"))
         self.assertEqual(sorted(leak.path for leak in self.find()), sorted(names + ["odd dir/ta\tb.pem"]))
 
     def test_a_key_in_a_file_name_is_blanked(self):

@@ -5,6 +5,7 @@ byte-for-byte snapshots, and running a command with a power cut after each of it
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,25 +16,74 @@ from unittest import mock
 import helpers
 
 CUT_AFTER = Path(__file__).with_name("cut_after.py")
-# What git and the hook need, found before any test narrows PATH.
-TOOLS = {name: shutil.which(name) for name in ("git", "sh", "cat", "grep", "tr")}
+# What git and the hook need, found before any test narrows PATH. On Windows, Git brings its own.
+TOOLS = {name: shutil.which(name) for name in (["git"] if helpers.WINDOWS else ["git", "sh", "cat", "grep", "tr"])}
+
+# An `orca` that notes how it was called and answers with what the test put beside it.
+ORCA = r'''
+import sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+with open(here / "asked", "a", encoding="utf-8") as asked:
+    asked.write(" ".join(sys.argv[1:]) + "\n")
+sys.stdout.buffer.write((here / "reply").read_bytes())
+sys.exit(int((here / "code").read_text()))
+'''
 
 
 def script(path, text):
-    path.write_text("#!/bin/sh\n" + text)
+    """A sh script at `path`, as a Git hook is on every system: Git for Windows runs hooks with its own sh."""
+    path.write_bytes(b"#!/bin/sh\n" + text.encode())
     path.chmod(0o755)
     return path
+
+
+def program_file(folder, name):
+    """The file in `folder` that PATH finds as the program `name`, as program() and quiet() make it."""
+    return folder / (name + ".cmd" if helpers.WINDOWS else name)
+
+
+def program(folder, name, code):
+    """A program `name` in `folder` that runs the Python `code`. Returns the file that PATH finds: on
+    Windows, which starts neither a file without an ending nor a #! line, a .cmd file that runs name.py."""
+    path = program_file(folder, name)
+    if helpers.WINDOWS:
+        (folder / (name + ".py")).write_text(code, encoding="utf-8")
+        path.write_bytes(('@"%s" -B "%%~dp0%s.py" %%*\r\n' % (sys.executable, name)).encode("oem"))
+    else:
+        path.write_text("#!%s\n%s" % (sys.executable, code), encoding="utf-8")
+        path.chmod(0o755)
+    return path
+
+
+def quiet(folder, name):
+    """A program `name` in `folder` that does nothing and succeeds."""
+    path = program_file(folder, name)
+    if not helpers.WINDOWS:
+        return script(path, "exit 0\n")
+    path.write_bytes(b"@exit /b 0\r\n")
+    return path
+
+
+def only_tools(folder):
+    """A PATH with the stand-ins of `folder`, git and what the hook needs, and nothing else."""
+    if helpers.WINDOWS:
+        # Git's folder itself, which holds no other programs: a link to git.exe alone would take the right
+        # to make links, and Git runs the hook with its own sh and tools.
+        return str(folder) + os.pathsep + os.path.dirname(TOOLS["git"])
+    for name, target in TOOLS.items():
+        (folder / name).symlink_to(target)
+    return str(folder)
 
 
 def only_these_clis(case, *clis):
     """For the rest of `case`, PATH has git, what the hook needs and these model CLIs, nothing else."""
     folder = case.folder / ("bin " + " ".join(clis))
     folder.mkdir()
-    for name, target in TOOLS.items():
-        (folder / name).symlink_to(target)
+    patch = mock.patch.dict(os.environ, PATH=only_tools(folder))
     for name in clis:
-        script(folder / name, "exit 0\n")
-    patch = mock.patch.dict(os.environ, PATH=str(folder))
+        quiet(folder, name)
     patch.start()
     case.addCleanup(patch.stop)
 
@@ -54,21 +104,20 @@ class FakeOrca:
     def __init__(self, case):
         self.folder = case.folder / "fake orca"
         self.folder.mkdir()
-        self.path = script(self.folder / "orca", 'here=$(dirname "$0")\necho "$@" >> "$here/asked"\n'
-                           'cat "$here/reply"\nexit $(cat "$here/code")\n')
+        self.path = program(self.folder, "orca", ORCA)
         patch = mock.patch.dict(os.environ, ORCA_CLI_COMMAND=str(self.path))
         patch.start()
         case.addCleanup(patch.stop)
 
     def reply(self, reply, code=0):
-        (self.folder / "reply").write_text(reply if isinstance(reply, str) else json.dumps(reply))
+        (self.folder / "reply").write_text(reply if isinstance(reply, str) else json.dumps(reply), encoding="utf-8")
         (self.folder / "code").write_text(str(code))
 
     def events(self, *events):
         self.reply({"ok": True, "result": {"item": {}, "events": list(events)}})
 
     def calls(self):
-        return (self.folder / "asked").read_text().splitlines()
+        return (self.folder / "asked").read_text(encoding="utf-8").splitlines()
 
 
 def snapshot(*roots, skip=()):
@@ -87,6 +136,19 @@ def snapshot(*roots, skip=()):
     return found
 
 
+def moved(content, source, folder):
+    """`content` with the folder `source` put as `folder`, in every way that Git and veto write a path."""
+    if not helpers.WINDOWS:
+        return content.replace(os.fsencode(source), os.fsencode(folder))
+    # Git writes slashes, Windows backslashes, and JSON doubles those. The case of the letters, the drive's
+    # among them, does not matter there. One pass, so that no new path is taken for an old one.
+    forms = {}
+    for write in (str, Path.as_posix, lambda path: json.dumps(str(path), ensure_ascii=False)[1:-1]):
+        forms[write(source).encode().lower()] = write(folder).encode()
+    pattern = b"|".join(map(re.escape, sorted(forms, key=len, reverse=True)))
+    return re.sub(pattern, lambda found: forms[found[0].lower()], content, flags=re.IGNORECASE)
+
+
 def copy_scene(project, folder):
     """A copy at `folder` of `project` and everything beside it, its linked worktrees among them."""
     source = project.root.parent
@@ -96,7 +158,12 @@ def copy_scene(project, folder):
     for path in (git / "config", git / "agent-veto" / "installed.json", *git.glob("worktrees/*/gitdir"),
                  *folder.glob("*/.git")):
         if path.is_file():
-            path.write_bytes(path.read_bytes().replace(os.fsencode(source), os.fsencode(folder)))
+            # Written in place: Git hides a .git file on Windows, and a hidden file cannot be made anew there.
+            with open(path, "r+b") as file:
+                content = moved(file.read(), source, folder)
+                file.seek(0)
+                file.write(content)
+                file.truncate()
     twin = copy.copy(project)
     twin.root = folder / project.root.name
     return twin
@@ -119,19 +186,22 @@ def cut_everywhere(pool, project, args, observe, env, right, differs, again=None
     def environment(twin, **more):
         temporary = twin.root.parent / "tmp"
         temporary.mkdir(exist_ok=True)
+        if helpers.WINDOWS:
+            more = {"TEMP": str(temporary), "TMP": str(temporary), **more}
         return {**env, "TMPDIR": str(temporary), **more}
 
     def veto(twin, args):
         return subprocess.run([sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), *args], cwd=twin.root,
-                              env=environment(twin), text=True, capture_output=True, stdin=subprocess.DEVNULL)
+                              env=environment(twin), encoding="utf-8", errors="replace", capture_output=True,
+                              stdin=subprocess.DEVNULL)
 
     def run(step):
         twin = copy_scene(project, scene.with_name("%s %d" % (scene.name, step)))
         notes = scene.with_name("%s %d steps" % (scene.name, step))
-        done = subprocess.run([sys.executable, str(CUT_AFTER), *args], cwd=twin.root, text=True,
-                              capture_output=True, stdin=subprocess.DEVNULL,
+        done = subprocess.run([sys.executable, str(CUT_AFTER), *args], cwd=twin.root, encoding="utf-8",
+                              errors="replace", capture_output=True, stdin=subprocess.DEVNULL,
                               env=environment(twin, CUT_AFTER=str(step), CUT_STEPS=str(notes)))
-        return twin, done, notes.read_text().splitlines() if notes.exists() else []
+        return twin, done, notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
 
     whole, done, steps = run(0)
     if done.returncode != code or not steps:

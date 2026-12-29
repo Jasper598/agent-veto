@@ -1,13 +1,13 @@
 """`veto merge` stopping with exit 2: nobody is blamed, and nothing of the owner's is lost."""
 
 import os
-import shlex
 import subprocess
 import unittest
 
+import helpers
 import merge_helpers
 from merge_helpers import BROKEN, answers, backs, good, waiting
-from vetolib import door
+from vetolib import door, osutil
 
 
 class NobodyIsBlamed(merge_helpers.ShopCase):
@@ -38,7 +38,7 @@ class NobodyIsBlamed(merge_helpers.ShopCase):
 
     def test_a_service_the_tests_need_is_not_there(self):
         service = self.folder / "service"
-        project = self.shop(setup=["test -f " + shlex.quote(str(service))])
+        project = self.shop(setup=[helpers.present(service)])
         project.work("a", good("a"))
         project.work("b", good("b"))
         self.stopped(project, "a", "b")
@@ -47,8 +47,8 @@ class NobodyIsBlamed(merge_helpers.ShopCase):
         self.assertEqual(answers(self.merge(project, "a", "b").stdout), {"a": "in", "b": "in"})
 
     def test_a_service_that_stops_half_way(self):
-        runs = shlex.quote(str(self.folder / "tested commits"))
-        project = self.shop(setup=["test $(wc -l < %s) -lt 4" % runs])  # gone from the fourth run on
+        fewer = "import sys; sys.exit(len(open(sys.argv[1]).readlines()) >= 4)"  # gone from the fourth run on
+        project = self.shop(setup=[helpers.python_command(fewer, self.folder / "tested commits")])
         project.work("a", good("a"))
         project.work("bad", BROKEN)
         project.work("picture", {"picture.txt": "a drawing\n"})
@@ -62,7 +62,7 @@ class NobodyIsBlamed(merge_helpers.ShopCase):
 
     def test_an_earlier_refusal_is_not_the_answer_when_this_time_there_was_none(self):
         down = self.folder / "down"
-        project = self.shop(setup=["test ! -f " + shlex.quote(str(down))])
+        project = self.shop(setup=[helpers.missing(down)])
         project.work("bad", BROKEN)
         self.merge(project, "bad", code=1)
         down.touch()
@@ -202,7 +202,7 @@ class TheOwnersWork(merge_helpers.ShopCase):
         project.work("x", {"banner.txt": "another\n"})
         done = self.merge(project, "x", code=2)
         command = "git -C %s read-tree -m -u %s %s" % (
-            shlex.quote(str(project.root)), project.rev("banner"), project.rev())
+            osutil.quote(str(project.root)), project.rev("banner"), project.rev())
         self.assertIn("banner", done.stderr)
         self.assertIn("\n    %s\n" % command, done.stderr)
         subprocess.run(command, shell=True, check=True)

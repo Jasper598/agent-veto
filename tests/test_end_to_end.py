@@ -1,8 +1,8 @@
 """Stories told through veto.py: from installing to uninstalling, and from a new installation to the tag
 of a version."""
 
+import json
 import re
-import shlex
 import subprocess
 import sys
 import unittest
@@ -12,6 +12,7 @@ import look_scene
 import merge_helpers
 from merge_helpers import BROKEN, CHECKS, answers, good, waiting
 from stand_ins import only_these_clis, snapshot
+from vetolib import osutil
 
 SETTINGS = """base = "main"
 test = [%s]
@@ -58,7 +59,7 @@ class Story(Commands, helpers.TestCase):
         before = owners_files()
 
         # --- install, with the project's own tests
-        project.write(".shared_agent/config.toml", SETTINGS % ('"%s"' % CHECKS.replace('"', '\\"')))
+        project.write(".shared_agent/config.toml", SETTINGS % json.dumps(CHECKS))
         self.assertIn("Nothing was changed", self.veto(project, "init"))
         self.assertEqual(owners_files(), before)
         self.assertIn("door: locked", self.veto(project, "init", "--yes"))
@@ -85,7 +86,8 @@ class Story(Commands, helpers.TestCase):
             project.work(name, files)
         running = {name: subprocess.Popen(
             [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "merge", name], cwd=project.root,
-            text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
             for name in changes}
         for name, process in running.items():
             out, err = process.communicate(timeout=merge_helpers.WAIT)
@@ -98,7 +100,7 @@ class Story(Commands, helpers.TestCase):
         self.assertIn("sent back and not fixed (1):\n  coupons at ", out)
         self.assertIn("tests failed", out)
         log = re.search(r"test output: (.*)", out)[1]
-        with open(log) as file:
+        with open(log, encoding="utf-8", errors="replace") as file:
             self.assertIn("broken on purpose", file.read())
         self.assertIn("Give coupons's reason", out)
         self.assertIn("veto merge coupons", out)
@@ -131,7 +133,8 @@ class Story(Commands, helpers.TestCase):
         out = self.status(project)
         self.assertIn("holds the files of banner", out)
         command = re.search(r"(?m)^      (git -C .* read-tree -m -u \w+ \w+)$", out)[1]
-        cleared = subprocess.run(command, shell=True, cwd=self.folder, text=True, capture_output=True)
+        cleared = subprocess.run(command, shell=True, cwd=self.folder, encoding="utf-8", errors="replace",
+                                 capture_output=True)
         self.assertEqual(cleared.returncode, 0, cleared.stderr)
         self.assertFalse((project.root / "banner.txt").exists())
         self.assertEqual((project.root / "settings.txt").read_text(), "colour = blue\n")
@@ -156,7 +159,7 @@ class VersionStory(Commands, look_scene.LookCase):
     def test_from_a_new_installation_to_the_tag_of_a_version(self):
         project = self.project({**merge_helpers.FILES, "note.txt": "note\n"}, door=False)
         tested = self.folder / "tested commits"
-        project.configure(setup=["git rev-parse HEAD >> " + shlex.quote(str(tested))], test=[CHECKS],
+        project.configure(setup=["git rev-parse HEAD >> " + helpers.command(tested)], test=[CHECKS],
                           advisers=[{"agent": "codex", "model": "answers", "effort": "high"}])
 
         def runs():
@@ -208,7 +211,7 @@ class VersionStory(Commands, look_scene.LookCase):
         self.assertIn("Release preview of v1.0.0: main is at %s." % project.rev()[:12], shown)
         self.assertIn('the owner\'s own change: the owner said "My tweak"', shown)
         steps = self.next_step(project)
-        self.assertIn("veto release v1.0.0 --item <n> (or --said '<their exact words>')", steps)
+        self.assertIn("veto release v1.0.0 --item <n> (or --said %s)" % osutil.in_quotes("<their exact words>"), steps)
         self.assertIn('the owner\'s own change: the owner said "My tweak"', steps)  # the list, once more
 
         # --- the owner agrees: the release goes on record and the tag holds the titles of what came in
