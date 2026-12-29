@@ -10,10 +10,43 @@ export GIT_NO_REPLACE_OBJECTS=1 # judge the real content, not a git-replace stan
 common=$(git rev-parse --git-common-dir) || exit 1
 deny() { echo "agent-veto: $1" >&2; exit 1; }
 plain() { printf '%s\n' "$1" | tr -d '\r'; } # some Windows programs end their lines with CR LF
-lower() { plain "$1" | tr 'A-Z' 'a-z'; }
 BASE=$(plain "$BASE")
 common=$(plain "$common")
-base=$(lower "refs/heads/$BASE") # MAIN and main are the same file on macOS and Windows
+# Where the repository takes no note of case (core.ignorecase), "é" and "É" are one branch, as "e" and "E" are.
+# tr knows the plain letters only, so Python folds names that hold others: it gets them through a pipe (an
+# argument would be recoded on Windows), comes from a full folder of PATH and reads nothing of the project (-I).
+ignorecase=$(plain "$(git config --bool core.ignorecase)")
+fold='import sys, unicodedata
+text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+text = unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())
+sys.stdout.buffer.write(text.encode("utf-8", "surrogateescape"))'
+unicode_fold() ( # a shell of its own, so that PATH changes only here
+    set -f
+    trusted=
+    IFS=:
+    for folder in $PATH; do
+        case $folder in
+            /*) [ "$folder" -ef . ] || [ "$folder" -ef "$common/.." ] || trusted=$trusted${trusted:+:}$folder ;;
+        esac
+    done
+    unset IFS
+    PATH=$trusted
+    for python in python3 python "py -3"; do # "python3" on Windows may only say how to install it
+        folded=$(printf '%s\n' "$1" | $python -I -c "$fold" 2>/dev/null) && [ -n "$folded" ] &&
+            printf '%s\n' "$folded" && exit 0
+    done
+    exit 1
+)
+lower() {
+    if [ "$ignorecase" = true ] && [ -n "$(printf '%s' "$1" | LC_ALL=C tr -d '\001-\177')" ]; then
+        unicode_fold "$(plain "$1")"
+    else
+        plain "$1" | tr 'A-Z' 'a-z'
+    fi
+}
+unfolded="cannot compare branch names with letters outside ASCII: that takes Python, and none was found on PATH"
+base=$(lower "refs/heads/$BASE") || deny "$unfolded" # MAIN and main are the same file on macOS and Windows
+names=$(lower "$in") || deny "$unfolded"
 while read -r old new ref; do
   [ "$ref" = "$base" ] || continue
   ref=refs/heads/$BASE
@@ -36,6 +69,6 @@ while read -r old new ref; do
   [ -f "$common/agent-veto/approvals/$cur-$new.json" ] ||
     deny "no approval for $BASE (from $cur to $new). Use: veto merge, or veto allow for the owner's own change"
 done <<IN
-$(lower "$in")
+$names
 IN
 exit 0

@@ -53,6 +53,13 @@ def _before(place):
     return place.with_name(place.name + BEFORE)
 
 
+def _restore(before, place, target):
+    """Give the earlier hook `before` its old name `target` back, in place of veto's at `place`."""
+    if target.name != place.name:  # spelled otherwise: Windows would keep the spelling of the file it replaces
+        osutil.unlink(place, missing_ok=True)
+    osutil.replace(before, target)
+
+
 def _exclude_file(repo):
     return repo.common / "info" / "exclude"
 
@@ -103,21 +110,24 @@ def _uses_pytest(root):
 
 
 def _python(root):
-    """How a test command calls Python: "python3"; on Windows "python" or the launcher "py -3", whichever
-    runs. "python3" there is often the Microsoft Store's stand-in, which only says how to install it."""
+    """How a test command calls Python: "python3"; on Windows "python", the launcher "py -3" or "python3",
+    whichever shows that it runs code, or None if none does. "python3" there is often the Microsoft Store's
+    stand-in, which only says how to install it, and a stand-in may even end well without doing anything."""
     if not osutil.WINDOWS:
         return "python3"
     for command in (("python",), ("py", "-3"), ("python3",)):
         try:
-            if proc.captured([*command, "-c", "import sys"], cwd=root, timeout=30).returncode == 0:
-                return " ".join(command)
+            done = proc.captured([*command, "-c", "print(6*7)"], cwd=root, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
-            pass
-    return "python"
+            continue
+        if done.returncode == 0 and done.stdout.strip() == b"42":
+            return " ".join(command)
+    return None
 
 
-def _detect_tests(root):
-    """(setup, test) commands, for the few common kinds of project. [] and [] when unsure."""
+def _detect_tests(root, trouble=None):
+    """(setup, test) commands, for the few common kinds of project. [] and [] when unsure. What stands in the
+    way of a test command is added to the list `trouble`."""
     setup, test = [], []
     try:
         script = json.loads(_read(root / "package.json") or b"{}")["scripts"]["test"]
@@ -134,7 +144,13 @@ def _detect_tests(root):
         setup.append(install)
         test.append(command)
     if _uses_pytest(root):
-        test.append("%s -m pytest -q" % _python(root))
+        python = _python(root)
+        if python:
+            test.append("%s -m pytest -q" % python)
+        elif trouble is not None:
+            trouble.append("WARNING: the project uses pytest, but no working Python test runner was found (tried "
+                           "python, py -3 and python3), so test gets no command for it. Add one to test in "
+                           ".shared_agent/config.toml, or pytest is not run.")
     if (root / "Cargo.toml").is_file():
         test.append("cargo test")
     if (root / "go.mod").is_file():
@@ -149,7 +165,7 @@ def _where_to_look(repo, base):
     """(folder to look for tests in, what to say about it if that is not a checkout of `base`)."""
     missing = None
     for worktree in repo.worktrees():
-        if worktree.branch == base:
+        if repo.same_branch(worktree.branch, base):
             if worktree.exists:
                 return worktree.path, None
             missing = worktree.path
@@ -279,11 +295,12 @@ class _Plan:
     orca: list  # tools of Orca that the new settings use
     hooks: list  # of (place, action)
     lines: list  # for info/exclude, those that are not there yet
+    trouble: list  # warnings about what was looked for and not found
 
 
 def _plan(repo):
     """Look at the repository and decide what to do. Changes nothing."""
-    clis = [name for name in agents.COMMANDS if proc.which(name)]
+    clis = [name for name in agents.COMMANDS if proc.which(name, cwd=repo.root)]
     existing = _read(repo.root / config.PATH)
     writer, advisers, orca = None, [], []
     if existing is None:  # settings that are there may name any tool, command or API
@@ -292,10 +309,10 @@ def _plan(repo):
         else:
             writer, advisers, orca = _other_roles(repo, clis)
     base = _base_branch(repo)
-    note = None
+    note, trouble = None, []
     if existing is None:
         folder, note = _where_to_look(repo, base)
-        setup, test = _detect_tests(folder)
+        setup, test = _detect_tests(folder, trouble)
         settings = _new_settings(base, setup, test, writer, advisers)
     else:
         loaded = config.load(repo)
@@ -310,7 +327,7 @@ def _plan(repo):
             wanted += _exclude_lines_for(repo, place)
     present = {line.rstrip() for line in (_read(_exclude_file(repo)) or b"").split(b"\n")}
     lines = [line for line in dict.fromkeys(wanted) if os.fsencode(line) not in present]
-    return _Plan(base, settings, existing is None, test, note, clis, orca, hooks, lines)
+    return _Plan(base, settings, existing is None, test, note, clis, orca, hooks, lines, trouble)
 
 
 def _by_hand(place):
@@ -328,6 +345,8 @@ def _show(repo, plan):
     print("  test commands: %s" % (", ".join(plan.test) or "none"))
     if plan.note:
         print("    %s" % plan.note)
+    for warning in plan.trouble:
+        print("    %s" % warning)
     print("  installed CLIs: %s" % (", ".join(plan.clis) or "none"))
     if plan.orca:
         print("  agents of Orca: %s" % ", ".join(plan.orca))
@@ -345,7 +364,8 @@ def _show(repo, plan):
         print("  add the line %s to %s" % (line, _exclude_file(repo)))
     for place, action in plan.hooks:
         if action == "rename":
-            print("  rename the hook %s to %s; veto's hook calls it first" % (place, _before(place).name))
+            print("  rename the hook %s to %s; veto's hook calls it first"
+                  % (place.with_name(door.spelled(place)), _before(place).name))
         if action in ("install", "rename"):
             print("  install the hook %s" % place)
         elif action == "update":
@@ -382,6 +402,8 @@ def _record(repo, state, plan):
         entry = hooks.setdefault(_recorded_as(hooks, place) or str(place), {"restore": False})
         if action == "rename":
             entry["restore"] = True
+            if door.spelled(place) != place.name:  # as the earlier hook gets it back
+                entry["name"] = door.spelled(place)
         if action != "none":
             note_folders(place)
     if _local_base(repo) != plan.base:
@@ -679,8 +701,9 @@ def _removals(repo, state):
             by_hand.append("Remove %s yourself: veto does not write there. Other repositories may use it, "
                            "and without agent-veto.base it does nothing here." % place)
         elif restore and (ours or not os.path.lexists(place)):
-            steps.append(("put the earlier hook back as %s" % place,
-                          lambda place=place, before=before: osutil.replace(before, place)))
+            target = place.with_name(entry.get("name") or place.name)
+            steps.append(("put the earlier hook back as %s" % target,
+                          lambda place=place, before=before, target=target: _restore(before, place, target)))
         elif ours:
             steps.append(("remove the hook %s" % place, lambda place=place: osutil.unlink(place)))
         elif restore:

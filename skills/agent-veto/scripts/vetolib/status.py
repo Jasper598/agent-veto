@@ -124,7 +124,7 @@ def _may_hold_uncommitted(repo, branch):
     """True if a workspace of `branch` has files that are not committed, or is not there to be asked."""
     return any(not worktree.exists or repo.git("--no-optional-locks", "status", "--porcelain",
                                                "--untracked-files=normal", cwd=worktree.path)
-               for worktree in repo.worktrees() if worktree.branch == branch)
+               for worktree in repo.worktrees() if repo.same_branch(worktree.branch, branch))
 
 
 def _sent_back(repo, record, main, waiting):
@@ -256,7 +256,7 @@ def _plan_look_words(repo, record, version):
 def _finished_workspaces(repo, record):
     """The workspaces on disk of looks that are over (handbook 4.3): those of answered parts, and
     those of rounds that a later one replaced. Never one in which a part of a latest round waits."""
-    over, busy = [], set()
+    over, busy = {}, set()  # by one spelling of each folder, which may be written in several
     for what, version in dict.fromkeys((e["what"], e["version"]) for e in record if e["kind"] == "look"):
         looks = versions.looks_of(record, what, version)
         for look in looks:
@@ -265,10 +265,10 @@ def _finished_workspaces(repo, record):
                 if not place:
                     continue
                 if look is not looks[-1] or versions.part_answered(repo, part):
-                    over.append(place)
+                    over.setdefault(osutil.path_key(place), place)
                 else:
-                    busy.add(place)
-    return [place for place in dict.fromkeys(over) if place not in busy and os.path.exists(place)]
+                    busy.add(osutil.path_key(place))
+    return [place for key, place in over.items() if key not in busy and os.path.exists(place)]
 
 
 def _cleanup_commands(repo, record):
@@ -287,30 +287,30 @@ def _show_workspaces(repo, record):
 # --- what to do
 
 
-def _git_in(folder):
-    return "git -C " + osutil.quote(str(folder))
+def _git_in(folder, quote=osutil.quote):
+    return "git -C " + quote(str(folder))
 
 
-def _move_back(repo, outside):
+def _move_back(repo, outside, quote=osutil.quote):
     """The commands that undo a change from outside; the hook would refuse plain Git.
 
     They are chained, so that what one of them cannot do stops the rest: nothing is moved unless the
     commits are saved, nothing of the owner's is written over, and main is only moved from the commit
     the owner was told about.
     """
-    move = "git -c core.hooksPath=/dev/null -C %s update-ref" % osutil.quote(str(repo.root))
-    ref = "refs/heads/" + repo.base
+    move = "git -c core.hooksPath=/dev/null -C %s update-ref" % quote(str(repo.root))
+    ref = quote("refs/heads/" + repo.base)
     if not _ordinary(repo):
         return ["%s --no-deref %s %s" % (move, ref, outside.was)]
     commands = []
     saved = "outside-the-door-" + outside.now[:12]
     kept = repo.branch_tip(saved)
     if kept is None or not repo.is_ancestor(outside.now, kept):  # not there yet, from an earlier try
-        commands.append("%s branch %s %s" % (_git_in(repo.root), saved, outside.now))
+        commands.append("%s branch %s %s" % (_git_in(repo.root, quote), saved, outside.now))
     home = repo.home()
     if home is not None:
         # Keeps what is staged or edited, or refuses; and it touches no other branch.
-        commands.append("%s read-tree -m -u %s %s" % (_git_in(home), outside.now, outside.was))
+        commands.append("%s read-tree -m -u %s %s" % (_git_in(home, quote), outside.now, outside.was))
     commands.append("%s %s %s %s" % (move, ref, outside.was, outside.now))
     return commands
 
@@ -494,9 +494,25 @@ def _how_to_move_back(repo, outside):
     if files:
         text = ("\n    First ask the owner to move these aside; moving back puts files there again, and "
                 "Git writes over an ignored one without a word:" + "".join("\n      " + name for name in files))
-    # One line on Windows, where cmd.exe and PowerShell take no "\" at the end of a line.
-    chain = " && " if osutil.WINDOWS else " && \\\n      "
-    return text + "\n      " + chain.join(_move_back(repo, outside))
+    if not osutil.WINDOWS:
+        return text + "\n      " + " && \\\n      ".join(_move_back(repo, outside))
+    commands = _move_back(repo, outside)
+    if len(commands) == 1:
+        return text + "\n      " + commands[0]
+    # One line that runs as it stands in cmd.exe and in Windows PowerShell 5.1, which refuses "&&": Git runs the
+    # chain itself, in its sh, as an alias that exists for this one command.
+    # Git may tell the alias where the repository is, as for a submodule: each command is to go by its own -C.
+    chain = "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; " + " && ".join(_move_back(repo, outside, _sh_quote))
+    line = 'git -C %s -c "alias.veto-move-back=!%s" veto-move-back' % (osutil.quote(str(repo.root)), chain)
+    return text + "\n      " + line
+
+
+def _sh_quote(text):
+    """`text` as one word for the sh of Git, inside a double-quoted argument of cmd.exe or PowerShell: without
+    any double quote, and with a $ that PowerShell does not take for a variable."""
+    if text and all(c.isalnum() or c in "_-./:+=@," for c in text):
+        return text
+    return "'%s'" % text.replace("'", "'\\''").replace("$", "'\\$'")
 
 
 def _print_next(steps):

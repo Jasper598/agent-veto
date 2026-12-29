@@ -358,6 +358,9 @@ class State:
     def remove(self):
         """Delete veto's folder, the last step of uninstalling. Call only while holding lock().
 
+        On Windows the lock file goes last, after it is let go: a veto init that was waiting for it may write its
+        new records right then, and what it makes stays.
+
         Raises:
             Attention: on Windows, another program kept a file of it open.
         """
@@ -368,11 +371,17 @@ class State:
             for path in self.dir.iterdir():
                 if path.name != "lock":
                     (osutil.rmtree if path.is_dir() else osutil.unlink)(path)
-            self._let_go()
-            osutil.rmtree(self.dir)
         except OSError as error:
             raise Attention("%s could not be deleted, because another program has a file of it open: %s. Close "
                             "it, then run veto uninstall --yes again." % (self.dir, error)) from None
+        self._let_go()
+        try:
+            osutil.unlink(self.dir / "lock", missing_ok=True)
+            osutil.rmdir(self.dir)  # only once it is empty
+        except OSError as error:
+            if self.dir.is_dir() and not any(path.name != "lock" for path in self.dir.iterdir()):
+                print("veto: note: %s could not be removed, as something has it open: %s. It holds no records."
+                      % (self.dir, error), file=sys.stderr)
 
 
 @contextlib.contextmanager
