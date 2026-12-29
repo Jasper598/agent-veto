@@ -155,7 +155,7 @@ class Files(helpers.TestCase):
         ours = self.folder / ".veto-tmp-0123456789abcdef"
         theirs = [self.folder / name for name in (
             ".veto-tmp-notes", ".veto-tmp-", ".veto-tmp-0123456789abcde", ".veto-tmp-0123456789abcdef0",
-            ".veto-tmp-0123456789ABCDEF", ".veto-tmp-0123456789abcdef.md", "a.veto-tmp-0123456789abcdef")]
+            ".veto-tmp-FEDCBA9876543210", ".veto-tmp-0123456789abcdef.md", "a.veto-tmp-0123456789abcdef")]
         for path in [ours, *theirs]:
             path.write_text("x")
         remove_temporary_files([self.folder, self.folder / "absent"])

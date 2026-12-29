@@ -110,7 +110,10 @@ class Routes(Gate):
 
     def test_a_push_from_another_clone_is_stopped(self):
         project = self.new()
-        project.git("config", "receive.denyCurrentBranch", "ignore")
+        # Git itself refuses a push into the branch that is checked out, before any hook, so main is not checked
+        # out here. receive.denyCurrentBranch would not do: on macOS, when the path has letters outside ASCII,
+        # Git does not read the settings of the repository that is pushed into.
+        project.git("checkout", "--quiet", "--detach")
         clone = self.folder / "clone"
         project.git("clone", "--quiet", ".", clone)
         self.assertStopped(project, "push", "--quiet", "origin", "origin/A:main", cwd=clone)
