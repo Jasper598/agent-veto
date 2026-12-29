@@ -15,9 +15,10 @@ _RELEASE = re.compile(r"refs/tags/v([0-9]+)\.([0-9]+)\.([0-9]+)$", re.MULTILINE)
 def advice():
     """What to tell the owner about updates, in whole sentences. Never raises.
 
-    Asks the published address, if there is one, and waits for TIMEOUT seconds at most.
+    Asks the published address, if there is one, and waits for TIMEOUT seconds at most. The address is
+    vetolib.RELEASES_URL, or AGENT_VETO_RELEASES_URL where that is set: set to nothing, there is none.
     """
-    mine, url = vetolib.VERSION, vetolib.RELEASES_URL
+    mine, url = vetolib.VERSION, os.environ.get("AGENT_VETO_RELEASES_URL", vetolib.RELEASES_URL).strip()
     if not url:
         return "There is no published place to look for updates yet. This is veto %s." % mine
     releases = _releases(url)
