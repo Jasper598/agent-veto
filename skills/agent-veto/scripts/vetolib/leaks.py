@@ -1,4 +1,7 @@
-"""Passwords and keys in what a branch adds (handbook 4.1). Looks at every commit, merges too."""
+"""Passwords and keys in what a branch adds (handbook 4.1). Looks at every commit, merges too.
+
+config.py asks has_secret_text() the same about the values that the owner writes into the settings.
+"""
 
 import os
 import re
@@ -24,6 +27,25 @@ _PATTERNS = [(kind, re.compile(pattern)) for kind, pattern in (
     ("Anthropic key", rb"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{32,}"),
     ("OpenAI key", rb"(?<![A-Za-z0-9])sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{32,}"),
     ("OpenAI key", rb"(?<![A-Za-z0-9])sk-(?:[A-Za-z0-9]{48}(?![A-Za-z0-9])|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})"),
+    ("OpenRouter key", rb"(?<![A-Za-z0-9])sk-or-v1-[A-Za-z0-9]{32,}"),
+    # DeepSeek, Moonshot, DashScope, OpenAI and others. Words joined by "-" or "_", as the names of CSS
+    # classes are, are not a key.
+    ("API key", rb"(?<![A-Za-z0-9])sk-(?!(?:[a-z]+[0-9]{0,2}[-_])+[a-z]+[0-9]{0,2}(?![A-Za-z0-9_-]))"
+                rb"[A-Za-z0-9_-]{20,}"),
+    # A variable or a placeholder in the place of the password is none.
+    ("password in a URL", rb"https?://[^/\s:@\"'<>?#]+:(?![$*]|%[sdr(])[^/\s@\"'<>\\`{}|^?#]+@"),
+)]
+
+# What only a value of the settings can show: a key in a command or an address. Nothing that stands for one
+# ("$KEY", "<key>", "YOUR_KEY") counts.
+_PASTED = [(kind, re.compile(pattern)) for kind, pattern in (
+    ("Bearer token", r"(?i:\bbearer)\s+(?![A-Z][A-Z0-9_]*(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]{20,}"),
+    ("key given to a name",  # API_KEY=..., not the name of a variable or a path to a file
+     r"(?i:api[_-]?key|token|secret|passw(?:or)?d)\s*[=:]\s*[\"']?"
+     r"(?![A-Z][A-Z0-9_]*(?![^\s\"'$<>{}|;&()]))(?![/~.])(?!(?i:x{3}|\*{3}|your|dummy|example|placeholder|changeme))"
+     r"[^\s\"'$<>{}|;&()]{8,}"),
+    ("password in a URL", r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@\"'<>?#]+:(?![$*]|%[sdr(])[^/\s@\"'<>\\`{}|^?#]+@"),
+    ("Zhipu key", r"(?<![A-Za-z0-9])[0-9a-f]{32}\.[A-Za-z0-9]{16}(?![A-Za-z0-9])"),
 )]
 _EXAMPLES = (".env.example", ".env.sample", ".env.template")
 _ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
@@ -44,6 +66,24 @@ class Leak(NamedTuple):
 
 def _kind_of_line(line):
     return next((kind for kind, pattern in _PATTERNS if pattern.search(line)), None)
+
+
+def has_secret_text(text):
+    """What in `text`, a value that somebody typed, looks like a key or password, or None. The answer
+    names only the kind, never the value."""
+    kind = _kind_of_line(text.encode("utf-8", "replace"))
+    return kind or next((kind for kind, pattern in _PASTED if pattern.search(text)), None)
+
+
+def blanked(text):
+    """`text` with everything that looks like a key or password in it blanked out."""
+    data = text.encode("utf-8", "replace")
+    for _, pattern in _PATTERNS:
+        data = pattern.sub(b"***", data)
+    text = data.decode("utf-8", "replace")
+    for _, pattern in _PASTED:
+        text = pattern.sub("***", text)
+    return text
 
 
 def _kind_of_name(path):

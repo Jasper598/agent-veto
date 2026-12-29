@@ -1,6 +1,9 @@
 """vetolib/install.py through veto.py: what init finds, shows and writes (handbook 4.6)."""
 
+import json
+import os
 import unittest
+from unittest import mock
 
 from install_scene import Installing
 from stand_ins import only_these_clis, script, snapshot
@@ -204,6 +207,58 @@ class Found(Installing):
         before = snapshot(project.root)
         self.assertIn("neither the claude nor the codex", self.init(project, code=2))
         self.assertEqual(snapshot(project.root), before)
+
+    def tools(self, **stand_ins):
+        """Only these tools are on PATH, each a shell script with this text."""
+        only_these_clis(self, *stand_ins)
+        for name, text in stand_ins.items():
+            script(self.folder / ("bin " + " ".join(stand_ins)) / name, text)
+
+    def roles(self, project):
+        settings = config.load(project.repo())
+        return [(a.agent, a.model, a.effort) for a in settings.writers + settings.advisers]
+
+    def test_without_claude_and_codex_opencode_writes_and_advises(self):
+        self.tools(opencode="printf 'opencode/big-pickle\\ndeepseek/deepseek-flash\\n'\n")
+        project = self.scene()
+        self.assertIn("installed CLIs: opencode", self.init(project))
+        self.assertEqual(self.roles(project), [("opencode", "opencode/big-pickle", "")] * 2)
+
+    def test_with_only_a_tool_that_cannot_advise_here_it_says_what_is_missing(self):
+        self.tools(agy="exit 0\n")
+        project = self.scene()
+        before = snapshot(project.root)
+        out = self.init(project, code=2)
+        for part in ("neither the claude nor the codex", "found: agy", "command or api_base"):
+            self.assertIn(part, out)
+        self.assertEqual(snapshot(project.root), before)
+
+    def test_settings_with_a_command_or_api_need_no_cli(self):
+        only_these_clis(self)
+        project = self.scene()
+        project.configure(writers=[{"command": "write-it"}],
+                          advisers=[{"api_base": "http://localhost:1/v1", "model": "m"}])
+        self.assertIn("installed CLIs: none", self.init(project))
+
+    def test_agents_of_orca_are_taken_in_a_repository_that_orca_knows(self):
+        only_these_clis(self)
+        for agents_of_orca, roles in (
+                (("antigravity",), [("antigravity", "gemini-x", "")] * 2),
+                (("claude", "antigravity"),
+                 [("claude", "claude-sonnet-5-6", "high"), ("claude", "claude-opus-5-6", "high")])):
+            with self.subTest(agents=agents_of_orca):
+                project = self.scene()
+                replies = {"repo list": {"repos": [{"id": "repo-1", "path": str(project.root)}]},
+                           "agent installed": {"agents": [{"id": name} for name in agents_of_orca]},
+                           "agent models": [{"agent": name, "models": [{"id": "gemini-x"}]}
+                                            for name in agents_of_orca]}
+                cases = "".join('"%s") echo \'%s\' ;;\n' % (command, json.dumps({"ok": True, "result": result}))
+                                for command, result in replies.items())
+                orca = script(self.folder / "orca", 'case "$1 $2" in\n%s*) exit 1 ;;\nesac\n' % cases)
+                with mock.patch.dict(os.environ, ORCA_CLI_COMMAND=str(orca), ORCA_AGENT_SESSION_ID="session-1"):
+                    out = self.init(project)
+                self.assertIn("agents of Orca: ", out)
+                self.assertEqual(self.roles(project), roles)
 
 
 class TemporaryFiles(Installing):

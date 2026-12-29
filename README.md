@@ -601,6 +601,7 @@ fast-forward to commits that remote already has.
 | Command | What it does |
 |---------|--------------|
 | `veto status` | The door, the open version, what waits or was sent back, adviser workspaces to remove and what to do next. Runs no tests |
+| `veto panel [--port <n>] [--no-open]` | A page on this computer to see the project and choose the AIs. `--no-open` leaves the browser closed |
 | `veto init` | List what installing would change; changes nothing |
 | `veto init --yes` | Install, or update after you updated veto. In safe mode, add `--said '<words>'` or `--item <n>` to end it |
 | `veto merge <branch> ...` | Check and test the branches as one batch, let in what passes, send back the rest. Without a branch: what is waiting. Needs an open version |

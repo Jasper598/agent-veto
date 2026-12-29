@@ -1,5 +1,8 @@
 """Shared by the tests of init and uninstall: the scene and what they look at."""
 
+import os
+from unittest import mock
+
 import helpers
 from stand_ins import only_these_clis, script, snapshot
 
@@ -10,6 +13,11 @@ class Installing(helpers.TestCase):
     def setUp(self):
         super().setUp()
         only_these_clis(self, "claude", "codex")
+        # Without claude and codex, veto init asks Orca: never the one of a session that runs the tests.
+        patch = mock.patch.dict(os.environ, {name: value for name, value in os.environ.items()
+                                             if not name.startswith("ORCA_")}, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def scene(self, files=None):
         return self.project(files, door=False)
