@@ -6,6 +6,8 @@
 
 让好几个 AI 同时写代码，也不用担心半成品混进你的项目：你用大白话说想要什么，AI 去干活，只有通过你项目测试的改动（或你亲口放行的）才能进 `main`。你不需要看懂代码。
 
+**手头有什么 AI 就用什么：** Claude、Codex（GPT）、Gemini、DeepSeek、智谱 GLM（智谱清言）、通义千问（Qwen）、Kimi、本机模型等等（[怎么接](#手头有什么-ai-就用什么)）。
+
 六条规矩：
 
 1. **一个 AI 当头，别的 AI 写代码。** 项目负责人 AI 写计划、派活、向你汇报；代码由别的 AI 写，各在自己单独的工作区里。
@@ -15,11 +17,11 @@
 5. **`main` 一直锁着**（主分支叫别的名字也一样），由 Git 钩子看门：直接在它上面 `git commit`、`git merge` 会被拒绝。你自己改的东西，你发话才放进去（`veto allow`）。
 6. **开工和发版都要你点头。** `veto` 改东西时自己出了意外，就把门关死（安全模式），等你发话再继续。
 
-agent-veto 由三样东西组成：给负责人 AI 看的说明书（技能）、一个叫 `veto` 的小 Python 脚本，和一个 Git 钩子。它只在你自己的电脑上运行：没有服务器，没有后台服务，`veto` 从不推送、发布或部署任何东西。它不是沙盒（测试会用你的权限运行 AI 写的代码），不是构建服务器，也不会比你的测试更可靠。项目还没有测试时，负责人 AI 会告诉你，并把补测试当作第一版。
+agent-veto 由三样东西组成：给负责人 AI 看的说明书（技能）、一个叫 `veto` 的小 Python 脚本，和一个 Git 钩子。它只在你自己的电脑上运行：没有联网服务，也没有后台服务（可选的[可视化看板](#可视化看板veto-panel)只在你开着它的时候运行），`veto` 从不推送、发布或部署任何东西。它不是沙盒（测试会用你的权限运行 AI 写的代码），不是构建服务器，也不会比你的测试更可靠。项目还没有测试时，负责人 AI 会告诉你，并把补测试当作第一版。
 
 ## 最省事的装法和用法：对 AI 说一句话
 
-**需要：** Git 2.29+、Python 3.11+（不用装任何别的包）、macOS / Linux / WSL；`claude`（Claude Code）和 `codex`（Codex CLI）至少装一个并登录好。
+**需要：** Git 2.29+、Python 3.11+（不用装任何别的包）、macOS / Linux / WSL，再加至少一个能写代码的 AI 工具（装好并登录）：Claude Code（`claude`）、Codex（`codex`）、OpenCode（`opencode`），或 Orca 里开启的任意 AI。不在 Orca 里又想用别的工具，可以[在设置里写它的命令行](#手头有什么-ai-就用什么)。
 
 ### 方法一（首推）：在 Orca 里用，体验最完整，一条命令都不用敲
 
@@ -38,15 +40,15 @@ agent-veto 由三样东西组成：给负责人 AI 看的说明书（技能）�
 - **看得见。** 每个写代码的 AI 和每个提意见的 AI，都在侧边栏开自己的工作区。
 - **点按钮就能拍板。** 问题出现在 Orca 事项里，带回答按钮：不用抄命令，也不用抄事项编号。
 - **不用盯着。** 写代码和提意见的 AI 在后台干活，干完自动叫醒负责人机器人。
-- **Claude、Codex（GPT）、Antigravity 可以混着用。** 例如让 Antigravity（或 Claude、Codex）当负责人、用大白话向你汇报，让 Claude 在单独的工作区里写代码，请 Codex（GPT）用全新的眼光提意见；两个命令行工具都装了时，`veto init` 默认就是这样安排写代码的和第一个提意见的。只用一家 Claude 或 Codex 的会员也行。Antigravity 可以当负责人，写代码和提意见的只能是 Claude 或 Codex。
+- **Orca 里的 AI 随便混着用。** 例如让 Antigravity（Gemini）、Claude 或 Codex 当负责人、用大白话向你汇报，让 Claude 在单独的工作区里写代码，请 Codex（GPT）或 DeepSeek（经 OpenCode）用全新的眼光提意见。Claude Code 和 Codex 都装了时，`veto init` 默认让 Claude 写代码、Codex 第一个提意见。只有一家会员也行。
 
-### 方法二（同样推荐）：直接在 Claude Code、Codex、Antigravity 里用
+### 方法二（同样推荐）：直接在 Claude Code、Codex、Antigravity、OpenCode 里用
 
 用你常用的工具打开项目，把下面这句话贴给它：
 
 ```text
 请把 https://github.com/Jasper598/agent-veto 里的 skills/agent-veto 复制到你的技能目录
-（例如 ~/.claude/skills/agent-veto、~/.agents/skills/agent-veto，
+（例如 ~/.claude/skills/agent-veto、~/.agents/skills/agent-veto、~/.config/opencode/skills/agent-veto，
 Antigravity 是 ~/.gemini/config/skills/agent-veto），
 在当前项目运行 veto init 让我先看设置，我确认后再锁主分支；
 以后我说“写计划”“请人看”“开工”“合入”“发版”时，你照 SKILL.md 自己运行 veto 命令。
@@ -62,11 +64,85 @@ Antigravity 是 ~/.gemini/config/skills/agent-veto），
 - **挑要改的。** 代码看过以后，由你决定哪几条建议值得改。
 - **点头发版。** 看过发版清单（测试结果、看完代码以后又进来的和没测就进来的东西、还没修好的），说可以。
 
-## 只买了一家会员（只有 Claude 或只有 Codex）
+## 可视化看板：`veto panel`
 
-只买一家就够了。每个提意见的 AI（设置里叫 `adviser`）都是全新开的会话：它没看过谁做计划、谁写代码的聊天，只拿到脚本拼好的材料（计划，或者改动和相关事实），读的也是项目的一份临时副本。所以写代码的和提意见的即使是同一家公司、同一个模型，也照样管用。
+对你的 AI 说一句 **“打开 agent-veto 看板”**，或者在下载的本仓库里运行 `python3 skills/agent-veto/scripts/veto.py -C <你的项目> panel`。浏览器里会打开一个页面，只由你自己的电脑提供（`127.0.0.1`），不用装任何东西。
 
-只装了一个命令行工具时，`veto init` 本来就只写这一个。两个都装了、却只付一家的钱时，让负责人 AI 只用这一家，或者自己改 `.shared_agent/config.toml` 里的下面两部分。**项目原有的 `base`、`setup`、`test` 原样保留。**
+- **一眼看清现状：** 主分支锁好没有、哪个版本开着、谁在排队、哪些分支被退回（连测试输出的末尾一起）、下一步做什么。安全模式或设置文件写坏了也照样打开，并告诉你哪里出了问题。
+- **点几下换 AI：** 挑选、调顺序或手填谁写代码、谁提意见。它列出你电脑上装好的工具，还备有 DeepSeek、智谱 GLM、千问、Kimi、OpenRouter 和本机 Ollama 的现成模板，并标明对应的密钥设没设好（从不显示密钥本身）。保存时只改写代码的、提意见的和意见语言：测试命令和门锁的其他设置原样保留（文件里的注释不保留）。下一个写代码任务就按新选择派。
+- **拍板仍在聊天里。** 页面上没有开工、放行未测改动或打版本标签的按钮，在浏览器里点错也绕不过门锁。
+
+看完在它的终端里按 `Ctrl+C`，或让 AI 关掉它。`--no-open` 不自动开浏览器，`--port` 指定端口。
+
+## 手头有什么 AI 就用什么
+
+只要你有某个 AI 工具或模型的账号或 API 密钥，它就能上场：
+
+| 接法 | 能用哪些 AI | 写代码 | 提意见 |
+|------|-------------|--------|--------|
+| 在 Orca 里 | Orca 里开启的工具：Claude、Codex（GPT）、Antigravity（Gemini）、OpenCode 等 | 可以 | 可以 |
+| OpenCode | DeepSeek、智谱 GLM（智谱清言）、通义千问（Qwen）、Kimi、OpenRouter、本机 Ollama 等很多 | 可以 | 可以，项目里任何文件都能翻 |
+| Claude Code、Codex、Antigravity，或你自己的命令行 | Claude、GPT、Gemini，或你的命令能跑的任何 AI | 可以 | 可以；Antigravity 只能在 Orca 里 |
+| 兼容 OpenAI 的接口，不用装编程工具 | DeepSeek、智谱 GLM、千问、Kimi、OpenRouter、本机 Ollama 等 | 不行 | 可以：收到计划和代码改动 |
+
+**密钥永远不写进设置文件。** 接口这种接法里，`api_key_env` 只写环境变量的*名字*，例如 `DEEPSEEK_API_KEY` 或 `ZHIPUAI_API_KEY`；本机 Ollama 不用密钥。看起来像密钥的内容 veto 直接拒收，跑测试时也不会把这些变量交给待测代码。
+
+提意见时两者的区别：OpenCode 能打开项目里任何文件，包括这次没改的；直连接口打不开文件，只收到计划，看代码时再附上本版的代码改动（太大会截断）。
+
+在[看板](#可视化看板veto-panel)里选，或者自己写 `.shared_agent/config.toml`：只改 `[[writers]]` 和 `[[advisers]]` 这几张表，`base`、`setup`、`test` 原样保留。每张表写一种接法：`agent` 加 `model`，或 `command`，或（只限提意见的）`api_base` 加 `model` 和 `api_key_env`。写代码用第一张 writer 表；提意见按 adviser 表的顺序问。模型名会变，用你账号里有的。
+
+**DeepSeek：** OpenCode 写代码，DeepSeek 接口提意见。先在 OpenCode 里接一次 DeepSeek（`opencode auth login`），再把密钥放进环境变量 `DEEPSEEK_API_KEY` 供接口用。
+
+```toml
+[[writers]]
+agent = "opencode"
+model = "deepseek/deepseek-v4-pro"
+
+[[advisers]]
+agent = "api"
+model = "deepseek-v4-pro"
+api_base = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+```
+
+**智谱 GLM：** OpenCode 写代码和提意见，接口当备用（`--next` 时问它）。
+
+```toml
+[[writers]]
+agent = "opencode"
+model = "zhipuai/glm-5.4"
+
+[[advisers]]
+agent = "opencode"
+model = "zhipuai/glm-5.4"
+
+[[advisers]]
+agent = "api"
+model = "glm-5.4"
+api_base = "https://open.bigmodel.cn/api/paas/v4"
+api_key_env = "ZHIPUAI_API_KEY"
+```
+
+**你自己的命令行，** 本机模型（Ollama）当备用。把 `my-agent` 换成你自己的命令。提意见的命令在项目的临时副本里、用你的权限运行：从标准输入读问题，把回答打印出来（或写进 `$VETO_OUTPUT_FILE` 指的文件）。写代码的命令由负责人 AI 在写代码的工作区里运行，任务从标准输入给它。用命令或接口提意见的，在 Orca 里也由你的电脑直接问。
+
+```toml
+[[writers]]
+command = "my-agent write"
+
+[[advisers]]
+command = "my-agent review"
+
+[[advisers]]
+agent = "api"
+model = "qwen3-coder"
+api_base = "http://127.0.0.1:11434/v1"
+```
+
+## 只买了一家会员就够了
+
+只买一家就够了；只有一个 API 密钥、能给 OpenCode 这类工具用，也行。每个提意见的 AI（设置里叫 `adviser`）都是全新开的会话或请求：它没看过谁做计划、谁写代码的聊天，只拿到脚本拼好的材料（计划，或者改动和相关事实）；用工具接的还能读项目的一份临时副本。所以写代码的和提意见的即使是同一家公司、同一个模型，也照样管用。
+
+`claude` 和 `codex` 只装了一个时，`veto init` 本来就只写这一个。两个都装了、却只付一家的钱时，在看板里选它，让负责人 AI 只用这一家，或者自己改 `.shared_agent/config.toml` 里的下面两部分。**项目原有的 `base`、`setup`、`test` 原样保留。**
 
 只有 Claude：
 
@@ -140,7 +216,7 @@ veto allow --outside --said "主分支上那几个提交是我的，留下"
 
 ### 安全模式
 
-改东西的时候如果碰到没料到的错误，veto 会关门并告诉你。在你结束安全模式之前，主分支一步都不动，有放行条也不行。`veto status` 会说明出了什么事、主分支停在哪、有没有新版本的 veto。查新版本时，它只向 `https://github.com/Jasper598/agent-veto.git` 列一下版本标签，不发送你项目的任何内容（把环境变量 `AGENT_VETO_RELEASES_URL` 设为空字符串可关掉这项检查）。详细记录只留在你电脑上。
+改东西的时候如果碰到没料到的错误，veto 会关门并告诉你。在你结束安全模式之前，主分支一步都不动，有放行条也不行。`veto panel` 照样能打开，`veto status` 会说明出了什么事、主分支停在哪、有没有新版本的 veto。查新版本时，它只向 `https://github.com/Jasper598/agent-veto.git` 列一下版本标签，不发送你项目的任何内容（把环境变量 `AGENT_VETO_RELEASES_URL` 设为空字符串可关掉这项检查）。详细记录只留在你电脑上。
 
 有新版本就先更新。然后只在主人发话后退出：
 
@@ -227,6 +303,12 @@ Antigravity：
 mkdir -p ~/.gemini/config/skills && cp -R ~/agent-veto/skills/agent-veto ~/.gemini/config/skills/
 ```
 
+OpenCode（上面 Claude Code 和 Codex 的目录它也会读）：
+
+```bash
+mkdir -p ~/.config/opencode/skills && cp -R ~/agent-veto/skills/agent-veto ~/.config/opencode/skills/
+```
+
 这个工具的完整用法是 `python3 <技能目录>/agent-veto/scripts/veto.py -C <仓库> <命令>`。下面统一用一个短名字。把这段贴进终端（想长期用，就写进 `~/.bashrc` 或 `~/.zshrc`）。如果技能已经是你的 AI 装的，就指向那个技能目录里的 `veto.py`。
 
 <!-- walkthrough: helper -->
@@ -273,7 +355,7 @@ git commit -m "第一次提交：add() 和它的测试"
 veto init
 ```
 
-这一步什么都不改，只列出：要保护哪个分支、找到的测试命令、准备写进 `.shared_agent/config.toml` 的设置，以及还要改动的地方。它认得 npm、pnpm、Yarn、Bun 项目，pytest、Cargo、Go 和 `make test` 的测试命令。这个演示用的是最普通的 `unittest`，所以设置要自己写。**下面两段只贴一段**，你有哪个命令行工具就贴哪个（两个都有就随便选一个）。
+这一步什么都不改，只列出：要保护哪个分支、找到的测试命令、准备写进 `.shared_agent/config.toml` 的设置，以及还要改动的地方。它认得 npm、pnpm、Yarn、Bun 项目，pytest、Cargo、Go 和 `make test` 的测试命令。这个演示用的是最普通的 `unittest`，所以设置要自己写。**下面两段只贴一段**，你有哪个命令行工具就贴哪个（两个都有就随便选一个）。用别的 AI 时，照[手头有什么 AI 就用什么](#手头有什么-ai-就用什么)改那两张表，其余不动。
 
 > [!IMPORTANT]
 > **这两段是把整个设置文件换掉，只适合本教程里的计算器。** 已有的项目里，**只改** `.shared_agent/config.toml` 的 `[[writers]]` 和 `[[advisers]]` 两部分，项目原有的 `base`、`setup`、`test` 原样保留。
@@ -393,7 +475,7 @@ veto start v0.1.0 --said "可以，开工 v0.1.0"
 
 ### 5. 写代码的在分支上干活，veto 放进门
 
-写代码的 AI 在自己的工作树里写。这里由你手动改；平时的做法是在那个文件夹里打开 `claude` 或 `codex`，把任务交给它，任务末尾附上 [SKILL.md](skills/agent-veto/SKILL.md) 里给写代码者的规矩。
+写代码的 AI 在自己的工作树里写。这里由你手动改；平时是负责人 AI 在那个文件夹里启动一个写代码的 AI（Claude Code、Codex、OpenCode 或别的），把任务交给它，任务末尾附上 [SKILL.md](skills/agent-veto/SKILL.md) 里给写代码者的规矩。
 
 <!-- walkthrough: merge -->
 ```bash
@@ -466,7 +548,7 @@ git branch -d subtract
 **在 Orca 里。** 打开 Settings → Experimental → Orchestration，把项目加进 Orca（`orca repo add --path "$PWD"`，或在应用里添加）。之后负责人照同样的步骤做，用 Orca 自己的工具：
 
 - 每个写代码的 AI 在侧边栏有自己的工作区；退回的改动交回同一个聊天。
-- `veto look` 给每个提意见的 AI 单独开一个侧边栏工作区，开好就返回；意见到了 Orca 会叫醒负责人。如果 Orca 不认识这个仓库，veto 会说明并改在终端里运行。
+- `veto look` 给每个用工具接的提意见 AI 单独开一个侧边栏工作区，开好就返回；意见到了 Orca 会叫醒负责人。用命令或接口提意见的由你的电脑直接问，veto 会等它回答。如果 Orca 不认识这个仓库，veto 会说明并改在终端里运行。
 - 负责人用事项问你，你在事项里回答，负责人用 `--item <编号>` 传进去，veto 从 Orca 里读你的原话。一个回答只能用一次。
 - `veto status` 会打印收掉已完成的提意见工作区的 `orca worktree rm` 命令。
 
@@ -496,11 +578,11 @@ veto release v0.2.0 --item 13
 | `test` | 完整测试命令；写 `[]` 时，每一次进门都记为“没测过” |
 | `test_minutes` | 一次完整测试的时间上限（分钟） |
 | `language` | 提意见用什么语言写 |
-| `writers`、`advisers` | 一张或几张表，每张写 `agent`（`claude` 或 `codex`）、`model`、`effort`；负责人用第一个 writer，adviser 按顺序换 |
+| `writers`、`advisers` | 一张或几张表，每张写一种接法：`agent` 加 `model`，或 `command`，或（只限 adviser）`api_base`、`model`、`api_key_env`；`effort` 可省。负责人用第一个 writer，adviser 按顺序换。见[手头有什么 AI 就用什么](#手头有什么-ai-就用什么) |
 | `secrets_ok` | 允许放假密钥的测试文件（可省） |
 | `generated` | 看代码时跳过的文件（可省） |
 
-两个命令行工具都装了时，`veto init` 默认让 `claude` 写代码、两家都提意见。如果你只买了其中一家，见 [只买了一家会员](#只买了一家会员只有-claude-或只有-codex)。
+`claude` 和 `codex` 都装了时，`veto init` 默认让 `claude` 写代码、两家都提意见；两个都没有时，从 OpenCode 或 Orca 里的工具里挑。如果你只买了其中一家，见 [只买了一家会员就够了](#只买了一家会员就够了)。
 
 如果你主动设了 `git config agent-veto.trustRemote refs/remotes/origin/main`，主分支也可以快进到那个远端已经有的提交。
 
@@ -509,7 +591,7 @@ veto release v0.2.0 --item 13
 | 命令 | 作用 |
 |------|------|
 | `veto status` | 门锁好没有、哪个版本开着、谁在排队、谁被退回、要收哪些提意见的工作区、下一步做什么。不跑测试 |
-| `veto panel [--port <n>] [--no-open]` | 在本机打开看板页面，查看项目、选择干活和提意见的 AI。`--no-open` 不自动开浏览器 |
+| `veto panel [--port <n>] [--no-open]` | 在本机（`127.0.0.1`）打开看板：查看项目（安全模式里也行），挑选写代码和提意见的 AI。`Ctrl+C` 关闭；`--no-open` 不自动开浏览器 |
 | `veto init` | 列出安装会改什么；什么都不改 |
 | `veto init --yes` | 安装；更新 veto 以后也跑它。在安全模式里要加 `--said '<原话>'` 或 `--item <编号>` 才能退出 |
 | `veto merge <分支> ...` | 查密码、合成一批测试，过的进门，没过的退回。不写分支就处理排队的。需要有开着的版本 |

@@ -8,6 +8,9 @@ Let several AIs write code at the same time without worrying that half-finished 
 project. You say what you want in plain words, the AIs do the work, and only work that passes your tests
 (or that you let in yourself) gets into `main`. You do not need to read code.
 
+**Use whatever AI you have:** Claude, Codex (GPT), Gemini, DeepSeek, Zhipu GLM, Qwen, Kimi, models on your
+own computer and more ([how](#use-any-ai-you-have)).
+
 The six rules:
 
 1. **One AI leads, others write.** Your lead AI plans, hands out the work and reports to you. Other AIs
@@ -23,15 +26,18 @@ The six rules:
    things, it shuts the gate (safe mode) until you say to carry on.
 
 agent-veto is instructions for your lead AI (a "skill"), a small Python script called `veto` and one Git
-hook. It runs on your computer: there is no server and no background service, and `veto` never pushes,
+hook. It runs on your computer: there is no online service and no background service (the optional
+[dashboard](#your-dashboard-veto-panel) runs only while you keep it open), and `veto` never pushes,
 publishes or deploys anything. It is not a sandbox (your tests run AI-written code with your permissions),
 not a build server, and no better than your tests. If your project has no tests yet, your lead AI tells you
 so and makes writing them the first version.
 
 ## Easiest way to install and use it: tell your AI in one sentence
 
-**You need:** Git 2.29+, Python 3.11+ (no other packages), macOS, Linux or WSL, and at least one of
-`claude` (Claude Code) or `codex` (Codex CLI), installed and signed in.
+**You need:** Git 2.29+, Python 3.11+ (no other packages), macOS, Linux or WSL, and at least one AI coding
+tool that can write code, installed and signed in: Claude Code (`claude`), Codex (`codex`), OpenCode
+(`opencode`) or any agent turned on in Orca. Another tool outside Orca works through
+[its command line in the settings](#use-any-ai-you-have).
 
 ### Way 1 (recommended): in Orca, the best experience, with no terminal commands
 
@@ -51,21 +57,20 @@ Why Orca:
 - **You decide with a click.** Questions arrive on Orca Items with answer buttons: no commands and no item
   numbers to copy.
 - **No babysitting.** Writers and reviewers work in the background and wake your lead Bot when they are done.
-- **Mix Claude, Codex (GPT) and Antigravity.** For example, Antigravity (or Claude, or Codex) leads and
-  reports in plain words, Claude writes the code in separate workspaces, and Codex (GPT) gives the
-  fresh-eyes review; with both CLIs installed, that writer and first reviewer are what `veto init` picks.
-  Or run everything on one Claude or Codex subscription. Antigravity can lead, but writers and reviewers
-  are Claude or Codex.
+- **Mix any AI that Orca runs.** For example, Antigravity (Gemini), Claude or Codex leads and reports in
+  plain words, Claude writes the code in separate workspaces, and Codex (GPT) or DeepSeek (through
+  OpenCode) gives the fresh-eyes review. With both Claude Code and Codex installed, `veto init` picks
+  Claude to write and Codex to review first. One subscription is enough.
 
-### Way 2 (also recommended): directly in Claude Code, Codex or Antigravity
+### Way 2 (also recommended): directly in Claude Code, Codex, Antigravity or OpenCode
 
 Open your project in the tool you use and paste this:
 
 ```text
 Copy skills/agent-veto from https://github.com/Jasper598/agent-veto into your skills folder
-(such as ~/.claude/skills/agent-veto, ~/.agents/skills/agent-veto or, for Antigravity,
-~/.gemini/config/skills/agent-veto), run veto init on this project to preview the settings,
-lock main only after I confirm, and from then on follow its SKILL.md and run the veto commands
+(such as ~/.claude/skills/agent-veto, ~/.agents/skills/agent-veto, ~/.config/opencode/skills/agent-veto
+or, for Antigravity, ~/.gemini/config/skills/agent-veto), run veto init on this project to preview the
+settings, lock main only after I confirm, and from then on follow its SKILL.md and run the veto commands
 yourself whenever I say "write the plan", "ask for a review", "start", "merge" or "release".
 ```
 
@@ -81,17 +86,115 @@ Once installed, you never have to type `veto` commands:
 - **Approve the release.** Read the release list (test result, anything that came in after the review or
   without tests, anything still not fixed) and say yes.
 
-## One subscription only (Claude or Codex)
+## Your dashboard: `veto panel`
 
-One subscription is enough. Each reviewer (an `adviser` in the settings) is a brand-new session: it has
-never seen the chat that planned or wrote anything, it gets only what the script puts together (the plan, or the changes and facts about
-them), and it reads a throwaway copy of your project. So a writer and a reviewer from the same company,
-even the same model, still work.
+Tell your AI **"Open the agent-veto panel"**, or run
+`python3 skills/agent-veto/scripts/veto.py -C <your project> panel` from a clone of this repository. A page
+opens in your browser, served by your own computer only (`127.0.0.1`), with nothing to install.
 
-With only one of the two CLIs installed, `veto init` already names only that one. If both are installed but
-you pay for only one, ask your lead AI to use only that one, or change these two parts of
-`.shared_agent/config.toml` yourself. **Leave the project's `base`, `setup` and `test` settings as they
-are.**
+- **See where things stand:** whether `main` is locked, which version is open, what is waiting, which
+  branches were sent back (with the end of their test output) and what to do next. It opens even in safe
+  mode or with a broken settings file, and says what is wrong.
+- **Choose your AIs with a few clicks:** pick, reorder or type in who writes and who reviews. It lists the
+  tools found on your computer and has ready-made entries for DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter
+  and a local Ollama, and says whether each key is set (never showing it). Saving changes only the writers,
+  the reviewers and the language of the advice: your test command and the other settings of the door stay
+  as they were (comments in the file are not kept). The next writer task uses the new choice.
+- **Decisions stay in the chat.** The page has no button that starts a version, lets an untested change in
+  or tags a release, so a stray click in a browser cannot get past the door.
+
+Close it with `Ctrl+C` in its terminal, or ask your AI to. `--no-open` leaves the browser closed and
+`--port` chooses the port.
+
+## Use any AI you have
+
+Any AI agent or model that you have an account or an API key for can take part:
+
+| How | Which AIs | Writes code | Reviews |
+|-----|-----------|-------------|---------|
+| In Orca | the agents turned on in Orca: Claude, Codex (GPT), Gemini through Antigravity, OpenCode and more | yes | yes |
+| OpenCode | DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter, a local model in Ollama and many more | yes | yes, and it can open any file of the project |
+| Claude Code, Codex, Antigravity, or your own command line | Claude, GPT, Gemini, or whatever your command runs | yes | yes; Antigravity only inside Orca |
+| An OpenAI-compatible API, no coding tool needed | DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter, a local Ollama and others | no | yes: it gets the plan and the code changes |
+
+**Your keys never go into the settings file.** For an API, `api_key_env` holds only the *name* of an
+environment variable, such as `DEEPSEEK_API_KEY` or `ZHIPUAI_API_KEY`; a local Ollama needs none. veto
+refuses what looks like a pasted key, and keeps these variables away from your test runs.
+
+As reviewers, OpenCode and an API differ: OpenCode can open any file of the project, also the ones that the
+change did not touch, while an API reviewer cannot open files and gets just the plan and, for code, the
+changes of the version (a very large diff is cut off).
+
+Pick the AIs in the [dashboard](#your-dashboard-veto-panel), or write them into `.shared_agent/config.toml`
+yourself: change only the `[[writers]]` and `[[advisers]]` tables and keep `base`, `setup` and `test` as
+they are. Each table is one way to reach an AI: `agent` and `model`, or `command`, or (reviewers only)
+`api_base` with `model` and `api_key_env`. The lead uses the first writer; reviewers are asked in order.
+Model names change, so use the ones that your account offers.
+
+**DeepSeek:** OpenCode writes, DeepSeek reviews over its API. Connect DeepSeek in OpenCode once
+(`opencode auth login`), and put your key in `DEEPSEEK_API_KEY` for the API.
+
+```toml
+[[writers]]
+agent = "opencode"
+model = "deepseek/deepseek-v4-pro"
+
+[[advisers]]
+agent = "api"
+model = "deepseek-v4-pro"
+api_base = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+```
+
+**Zhipu GLM:** OpenCode writes and reviews, and the API is the backup reviewer (`--next` asks it).
+
+```toml
+[[writers]]
+agent = "opencode"
+model = "zhipuai/glm-5.4"
+
+[[advisers]]
+agent = "opencode"
+model = "zhipuai/glm-5.4"
+
+[[advisers]]
+agent = "api"
+model = "glm-5.4"
+api_base = "https://open.bigmodel.cn/api/paas/v4"
+api_key_env = "ZHIPUAI_API_KEY"
+```
+
+**Your own command,** with a model on your own computer (Ollama) as the backup reviewer. Put your command in
+place of `my-agent`. A reviewing command runs in a throwaway copy of your project, with your permissions:
+it reads the question on standard input and prints its answer (or writes it to the file that
+`$VETO_OUTPUT_FILE` names). A writing command is run by your lead AI in the writer's workspace, with the
+task on standard input. Commands and APIs are asked from your computer, also inside Orca.
+
+```toml
+[[writers]]
+command = "my-agent write"
+
+[[advisers]]
+command = "my-agent review"
+
+[[advisers]]
+agent = "api"
+model = "qwen3-coder"
+api_base = "http://127.0.0.1:11434/v1"
+```
+
+## One subscription is enough
+
+One subscription is enough, and so is one API key that a tool such as OpenCode can use. Each reviewer (an
+`adviser` in the settings) is a brand-new session or request: it has never seen the chat that planned or
+wrote anything, it gets only what the script puts together (the plan, or the changes and facts about
+them), and a reviewer that is a tool reads a throwaway copy of your project. So a writer and a reviewer
+from the same company, even the same model, still work.
+
+With only one of `claude` and `codex` installed, `veto init` already names only that one. If both are
+installed but you pay for only one, choose it in the dashboard, ask your lead AI to use only that one, or
+change these two parts of `.shared_agent/config.toml` yourself. **Leave the project's `base`, `setup` and
+`test` settings as they are.**
 
 Claude only:
 
@@ -176,8 +279,9 @@ A refused `git commit` is different: those files are your own, so leave them.
 ### Safe mode
 
 If veto meets an error it did not foresee while changing things, it shuts the door and says so. `main`
-does not move, not even with an approval, until you end safe mode. `veto status` says what happened,
-where `main` stands and whether there is a newer veto. For that, it lists the version tags of
+does not move, not even with an approval, until you end safe mode. `veto panel` still opens, and
+`veto status` says what happened, where `main` stands and whether there is a newer veto. For that, it
+lists the version tags of
 `https://github.com/Jasper598/agent-veto.git` and sends nothing about your project (set
 `AGENT_VETO_RELEASES_URL` to an empty string to switch the check off). The details stay in a log on your
 computer.
@@ -281,6 +385,12 @@ For Antigravity:
 mkdir -p ~/.gemini/config/skills && cp -R ~/agent-veto/skills/agent-veto ~/.gemini/config/skills/
 ```
 
+For OpenCode (it also reads the Claude Code and Codex folders above):
+
+```bash
+mkdir -p ~/.config/opencode/skills && cp -R ~/agent-veto/skills/agent-veto ~/.config/opencode/skills/
+```
+
 The tool is run as `python3 <path-to-skills>/agent-veto/scripts/veto.py -C <repo> <command>`. Everything
 below uses a short name for it. Paste this into your terminal (add it to `~/.bashrc` or `~/.zshrc` to
 keep it). If your AI installed the skill already, point it at the `veto.py` in that skills folder.
@@ -335,7 +445,8 @@ This changes nothing. It shows the branch it would protect, the test command it 
 would write to `.shared_agent/config.toml` and everything else it would change. It finds test commands
 for npm, pnpm, Yarn and Bun projects, pytest, Cargo, Go and `make test`. This demo uses plain
 `unittest`, so write the settings yourself. **Paste one of the next two blocks**, for the CLI you have
-(either one, if you have both).
+(either one, if you have both). With another AI, change the two tables as in
+[Use any AI you have](#use-any-ai-you-have) and keep the rest.
 
 > [!IMPORTANT]
 > **Replacing the whole file, as these two blocks do, is only for this calculator tutorial.** In an existing
@@ -465,9 +576,9 @@ veto start v0.1.0 --said "Yes, start v0.1.0"
 
 ### 5. A writer works on a branch, and veto lets it in
 
-A writer works in its own worktree. Here you make the change by hand; normally you open `claude` or
-`codex` in that folder and give it the task, with the writer rules from
-[SKILL.md](skills/agent-veto/SKILL.md).
+A writer works in its own worktree. Here you make the change by hand; normally your lead AI starts a
+writer (Claude Code, Codex, OpenCode or another) in that folder and gives it the task, with the writer
+rules from [SKILL.md](skills/agent-veto/SKILL.md).
 
 <!-- walkthrough: merge -->
 ```bash
@@ -548,8 +659,9 @@ in their own worktrees. `veto look` runs the advisers itself and waits. Your dec
 (`orca repo add --path "$PWD"`, or in the app). The lead then works the same way, with Orca's own tools:
 
 - Writers get their own workspaces in the sidebar. Work that is sent back goes to the same chat.
-- `veto look` opens a sidebar workspace for every adviser and returns at once; Orca wakes the lead when
-  an answer is in. If Orca does not know the repository, veto says so and runs the advisers in the
+- `veto look` opens a sidebar workspace for every reviewer that is a tool, and returns at once; Orca wakes
+  the lead when an answer is in. A reviewer with its own command or API is asked from your computer, and
+  veto waits for it. If Orca does not know the repository, veto says so and runs the advisers in the
   terminal instead.
 - The lead asks you with an item, you answer there, and the lead passes your answer on with `--item <n>`.
   veto reads your words from Orca. One answer covers one thing.
@@ -586,12 +698,13 @@ that no look is needed.
 | `test` | your full test commands; with `[]`, every change is recorded as untested |
 | `test_minutes` | time limit for one full test run |
 | `language` | the language the advisers write in |
-| `writers`, `advisers` | one or more tables with `agent` (`claude` or `codex`), `model` and `effort`; the lead uses the first writer, and advisers are asked in order |
+| `writers`, `advisers` | one or more tables, each one way to reach an AI: `agent` and `model`, or `command`, or (advisers only) `api_base`, `model` and `api_key_env`; `effort` is optional. The lead uses the first writer, and advisers are asked in order. See [Use any AI you have](#use-any-ai-you-have) |
 | `secrets_ok` | files that may hold made-up keys for tests (optional) |
 | `generated` | files left out of looks at the code (optional) |
 
-With both CLIs installed, `veto init` picks `claude` to write and both to advise. If you pay for only one
-of them, see [One subscription only](#one-subscription-only-claude-or-codex).
+With `claude` and `codex` both installed, `veto init` picks `claude` to write and both to advise; with
+neither, it picks from OpenCode or from the agents of Orca. If you pay for only one of the two, see
+[One subscription is enough](#one-subscription-is-enough).
 
 If you opt in with `git config agent-veto.trustRemote refs/remotes/origin/main`, `main` may also
 fast-forward to commits that remote already has.
@@ -601,7 +714,7 @@ fast-forward to commits that remote already has.
 | Command | What it does |
 |---------|--------------|
 | `veto status` | The door, the open version, what waits or was sent back, adviser workspaces to remove and what to do next. Runs no tests |
-| `veto panel [--port <n>] [--no-open]` | A page on this computer to see the project and choose the AIs. `--no-open` leaves the browser closed |
+| `veto panel [--port <n>] [--no-open]` | A page on this computer (`127.0.0.1`) that shows where the project stands, also in safe mode, and lets you choose the writers and reviewers. `Ctrl+C` stops it; `--no-open` leaves the browser closed |
 | `veto init` | List what installing would change; changes nothing |
 | `veto init --yes` | Install, or update after you updated veto. In safe mode, add `--said '<words>'` or `--item <n>` to end it |
 | `veto merge <branch> ...` | Check and test the branches as one batch, let in what passes, send back the rest. Without a branch: what is waiting. Needs an open version |

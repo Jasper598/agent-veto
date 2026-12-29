@@ -3,6 +3,35 @@
 The notable changes to agent-veto, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version is a Git tag `vX.Y.Z`.
 
+## [0.4.0] - 2026-12-29
+
+Bring your own AI, and see it all in your browser.
+
+### Added
+
+- `veto panel`: a page served by your own computer (`127.0.0.1`) that shows where the project stands, also
+  in safe mode or with a broken settings file, and lets you choose who writes and who reviews. Saving keeps
+  your test command and the other settings of the door, and the page cannot start, approve or release
+  anything.
+- Any AI can take part: `writers` and `advisers` may name any tool, your own command line (`command`) or,
+  for reviewers, an OpenAI-compatible API (`api_base`, `model`, `api_key_env`), such as DeepSeek, Zhipu
+  GLM, Qwen, Kimi, OpenRouter or a local Ollama.
+- Outside Orca, `veto look` also asks OpenCode. A reviewer asked over an API gets the plan and, for code,
+  the changes of the version.
+
+### Changed
+
+- `veto init` no longer needs `claude` or `codex`: it can also pick from OpenCode and from the agents of
+  Orca.
+- `veto look` never asks another tool than the one that the settings name, and `--next` moves on by the
+  place in the list.
+- The READMEs and the skill tell how to use every kind of AI, and how the lead starts writers.
+
+### Security
+
+- A key or password pasted into the settings is refused without being shown, the check of new commits knows
+  more kinds of keys, and test runs do not see the variables that hold the reviewers' keys.
+
 ## [0.3.2] - 2026-12-29
 
 ### Changed
@@ -82,6 +111,7 @@ The locked main branch, and tests in batches.
   owner's word opens it again.
 - The agent skill that the lead AI follows (`skills/agent-veto/SKILL.md`).
 
+[0.4.0]: https://github.com/Jasper598/agent-veto/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/Jasper598/agent-veto/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Jasper598/agent-veto/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Jasper598/agent-veto/compare/v0.2.0...v0.3.0

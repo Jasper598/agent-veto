@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import tomllib
 import unittest
 from typing import NamedTuple
 from unittest import mock
@@ -22,12 +23,13 @@ from unittest import mock
 import helpers
 import veto
 import vetolib
-from vetolib import config, leaks
+from vetolib import agents, config, leaks
 from vetolib.repo import Repo
 
 REPO = helpers.SKILL.parents[1]
 READMES = ("README.md", "README.zh-CN.md")
 DOCS = (*READMES, "CHANGELOG.md")
+OLLAMA = "http://127.0.0.1:11434/v1"  # where Ollama listens unless it is told otherwise
 # The stages of the walkthrough, in the order they are pasted. "config" is one block for each CLI.
 STAGES = ["helper", "project", "preview", "config", "install", "lock", "tests", "plan", "start", "merge", "allow",
           "review", "release", "cleanup", "uninstall", "keep"]
@@ -238,16 +240,25 @@ class Readmes(helpers.TestCase):
 
     def test_the_writers_and_advisers_shown_for_an_existing_project_work_there(self):
         kept = 'base = "main"\ntest = ["make test"]\ntest_minutes = 10\nlanguage = "English"\n'
+        shown = {name: [block.text for block in blocks(name) if block.language == "toml"] for name in READMES}
+        self.assertEqual(*([tomllib.loads(text) for text in shown[name]] for name in READMES))
+        templates = {(base, variable) for _, _, base, variable, _ in agents.TEMPLATES}  # what veto panel offers
         for name in READMES:
-            shown = [block.text for block in blocks(name) if block.language == "toml"]
-            self.assertEqual(len(shown), 2, name)
-            for cli, tables in zip(("claude", "codex"), shown):
-                with self.subTest(name, cli=cli):
+            modes, one_company = set(), []
+            for number, tables in enumerate(shown[name], 1):
+                with self.subTest(name, block=number):
                     project = self.project(door=False)
                     project.write(config.PATH, kept + tables)  # the project's own settings stay
                     settings = config.load(project.repo())
-                    self.assertEqual({a.agent for a in settings.writers + settings.advisers}, {cli})
                     self.assertEqual(settings.test, ["make test"])
+                    rows = settings.writers + settings.advisers
+                    modes |= {row.mode for row in rows}
+                    self.assertLessEqual({(row.api_base, row.api_key_env) for row in rows if row.mode == "api"},
+                                         templates)
+                    if {row.agent for row in rows} <= {"claude", "codex"}:
+                        one_company.append({row.agent for row in rows})
+            self.assertEqual(modes, {"cli", "command", "api"}, name)  # every way of reaching an AI is shown
+            self.assertEqual(one_company, [{"claude"}, {"codex"}], name)  # for one subscription only
 
     def test_all_ten_known_limitations_are_there(self):
         for name, heading in zip(READMES, ("## Known limitations", "## 已知限制")):
@@ -269,10 +280,12 @@ class Readmes(helpers.TestCase):
     def test_nothing_private_is_in_them(self):
         for name in DOCS:
             text = read(name)
+            # The panel and a local Ollama are on this computer: its own address says nothing private.
+            elsewhere = text.replace(OLLAMA, "").replace("127.0.0.1", "")
             with self.subTest(name):
                 self.assertNotRegex(text, r"/home/|/Users/|[A-Za-z]:\\Users\\")
-                self.assertNotRegex(text, r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")  # an IPv4 address
-                self.assertNotRegex(text, r"localhost|://[^/\s]*:\d")
+                self.assertNotRegex(elsewhere, r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")  # an IPv4 address
+                self.assertNotRegex(elsewhere, r"localhost|://[^/\s]*:\d")
                 self.assertEqual([line for line in text.encode().split(b"\n") if leaks._kind_of_line(line)], [])
                 for address in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text):
                     self.assertTrue(address.endswith("@example.com"), address)
