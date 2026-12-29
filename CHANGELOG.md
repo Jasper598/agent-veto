@@ -3,6 +3,17 @@
 The notable changes to agent-veto, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version is a Git tag `vX.Y.Z`.
 
+## [0.3.2] - 2026-12-29
+
+### Changed
+
+- Both READMEs open with what agent-veto does in plain words, and with one sentence that you send your AI to
+  install it: in Orca (recommended), or in Claude Code, Codex or Antigravity.
+- The terminal walkthrough, the settings and the command reference moved to the end; the long tutorial is
+  folded away until you open it.
+- The READMEs name Antigravity's skills folder, and show the `writers` and `advisers` parts to put into an
+  existing project for a Claude-only or a Codex-only subscription.
+
 ## [0.3.1] - 2026-12-29
 
 ### Fixed
@@ -71,6 +82,7 @@ The locked main branch, and tests in batches.
   owner's word opens it again.
 - The agent skill that the lead AI follows (`skills/agent-veto/SKILL.md`).
 
+[0.3.2]: https://github.com/Jasper598/agent-veto/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Jasper598/agent-veto/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Jasper598/agent-veto/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Jasper598/agent-veto/compare/v0.1.0...v0.2.0

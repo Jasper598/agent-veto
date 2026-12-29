@@ -1,47 +1,261 @@
-# agent-veto
-
 [简体中文](README.zh-CN.md)
 
-Let AI agents write your code, and keep their untested work out of `main`.
+# agent-veto
 
-agent-veto is for running coding work with AI agents. It is a skill (instructions for your lead AI), a
-small Python script called `veto` and one Git hook. A lead AI plans and hands out tasks, other AIs write
-the code, only changes that pass your tests (or that you let in on your own word) get into `main`, a
-fresh AI gives its opinion twice per version, and you, the owner, decide. You do not need to read code.
+**A safety gate on your project's `main` branch for AI coding agents.**
 
-It runs on your computer. There is no server and no background service, and `veto` never pushes,
-publishes or deploys anything.
+Let several AIs write code at the same time without worrying that half-finished work ends up in your
+project. You say what you want in plain words, the AIs do the work, and only work that passes your tests
+(or that you let in yourself) gets into `main`. You do not need to read code.
 
-## The six rules
+The six rules:
 
-| # | Rule | Enforced by |
-|---|------|-------------|
-| 1 | **`main` is locked** (or whatever your main branch is called). It only moves forward, to a commit that veto approved on top of where it is now. A direct `git commit` or `git merge`, a rewind or a delete is refused. | Git's `reference-transaction` hook |
-| 2 | **Changes go in as tested batches.** Finished branches are checked for secrets, merged together and tested once. If the tests fail, veto halves the batch until it finds the branch that breaks them, sends it back and lets the passing ones in. | `veto merge` |
-| 3 | **A fresh AI looks twice per version:** at the plan before work starts, and at the code before release. It has not seen the authors' chats, and it cannot block anything. | `veto look`; `veto start` and `veto release` refuse to go on without the answer unless you say no look is needed |
-| 4 | **You pick what gets fixed.** The lead tells you every point in plain words, and only what you pick is changed. | The lead, following [SKILL.md](skills/agent-veto/SKILL.md) |
-| 5 | **A version starts and is released only on your yes.** `veto release` first shows you what the version holds, then tags it only on your answer to that list. | `veto start`, `veto release` |
-| 6 | **If veto itself fails, it fails closed.** An error it did not foresee puts it into safe mode: nothing moves `main` until you say so. | `veto` and the hook |
+1. **One AI leads, others write.** Your lead AI plans, hands out the work and reports to you. Other AIs
+   write the code, each in its own separate workspace.
+2. **Small changes are checked in batches.** They are searched for passwords and keys and tested
+   together. A change that breaks something goes back to its writer; the ones that pass go into `main`.
+3. **A second opinion, twice per version.** A brand-new AI that has seen none of the chats looks at the
+   plan before work starts and at the code before release. It can only advise, and you may skip it.
+4. **You decide what gets fixed.** You hear every point in plain words, and only what you pick is changed.
+5. **`main` stays locked** (whatever your main branch is called) by a Git hook: a plain `git commit` or
+   `git merge` on it is refused. Your own edits go in when you say so (`veto allow`).
+6. **Nothing starts or is released without your yes.** If `veto` hits a fault of its own while changing
+   things, it shuts the gate (safe mode) until you say to carry on.
 
-If you opt in with `git config agent-veto.trustRemote refs/remotes/origin/main`, `main` may also
-fast-forward to commits that remote already has.
+agent-veto is instructions for your lead AI (a "skill"), a small Python script called `veto` and one Git
+hook. It runs on your computer: there is no server and no background service, and `veto` never pushes,
+publishes or deploys anything. It is not a sandbox (your tests run AI-written code with your permissions),
+not a build server, and no better than your tests. If your project has no tests yet, your lead AI tells you
+so and makes writing them the first version.
 
-**Who does what.** You decide. The *lead* (your AI chat, with the skill) plans, hands out tasks, runs
-`veto` and reports, but writes no code. *Writers* (other AI sessions, each in its own Git worktree) write
-the code. *Advisers* (brand-new AI sessions) review it.
+## Easiest way to install and use it: tell your AI in one sentence
 
-**What it is not.** Not a sandbox (your tests run AI-written code with your permissions), not a CI
-server, and no better than your tests.
+**You need:** Git 2.29+, Python 3.11+ (no other packages), macOS, Linux or WSL, and at least one of
+`claude` (Claude Code) or `codex` (Codex CLI), installed and signed in.
 
-## Requirements
+### Way 1 (recommended): in Orca, the best experience, with no terminal commands
 
-- Git 2.29 or newer.
-- Python 3.11 or newer. agent-veto uses only the standard library: no pip or npm packages.
-- At least one of `claude` (Claude Code) or `codex` (Codex CLI), installed and signed in.
-- macOS, Linux or WSL.
-- Optional: Orca, to see writers and advisers as workspaces in its sidebar.
+1. In Orca, turn on Settings → Experimental → Orchestration and add your project.
+2. Create a Bot to lead the project, and bind it to your repository.
+3. Send it this one message:
 
-## Install
+```text
+Install skills/agent-veto from https://github.com/Jasper598/agent-veto
+and run veto init on this project; explain the proposed settings to me in plain words first,
+lock the main branch once I approve, and manage this project by its six rules from now on.
+```
+
+Why Orca:
+
+- **You see everything.** Every writer and every reviewer opens in its own workspace in the sidebar.
+- **You decide with a click.** Questions arrive on Orca Items with answer buttons: no commands and no item
+  numbers to copy.
+- **No babysitting.** Writers and reviewers work in the background and wake your lead Bot when they are done.
+- **Mix Claude, Codex (GPT) and Antigravity.** For example, Antigravity (or Claude, or Codex) leads and
+  reports in plain words, Claude writes the code in separate workspaces, and Codex (GPT) gives the
+  fresh-eyes review; with both CLIs installed, that writer and first reviewer are what `veto init` picks.
+  Or run everything on one Claude or Codex subscription. Antigravity can lead, but writers and reviewers
+  are Claude or Codex.
+
+### Way 2 (also recommended): directly in Claude Code, Codex or Antigravity
+
+Open your project in the tool you use and paste this:
+
+```text
+Copy skills/agent-veto from https://github.com/Jasper598/agent-veto into your skills folder
+(such as ~/.claude/skills/agent-veto, ~/.agents/skills/agent-veto or, for Antigravity,
+~/.gemini/config/skills/agent-veto), run veto init on this project to preview the settings,
+lock main only after I confirm, and from then on follow its SKILL.md and run the veto commands
+yourself whenever I say "write the plan", "ask for a review", "start", "merge" or "release".
+```
+
+Without Orca the rules are the same: your AI asks you in the chat and passes your exact words on.
+
+### What daily use looks like for you
+
+Once installed, you never have to type `veto` commands:
+
+- **Approve the plan.** Say what you want; the lead writes the plan, has it reviewed and tells you every
+  point. Change what you like, then say "start".
+- **Pick the fixes.** When the code has been reviewed, choose which suggestions are worth fixing.
+- **Approve the release.** Read the release list (test result, anything that came in after the review or
+  without tests, anything still not fixed) and say yes.
+
+## One subscription only (Claude or Codex)
+
+One subscription is enough. Each reviewer (an `adviser` in the settings) is a brand-new session: it has
+never seen the chat that planned or wrote anything, it gets only what the script puts together (the plan, or the changes and facts about
+them), and it reads a throwaway copy of your project. So a writer and a reviewer from the same company,
+even the same model, still work.
+
+With only one of the two CLIs installed, `veto init` already names only that one. If both are installed but
+you pay for only one, ask your lead AI to use only that one, or change these two parts of
+`.shared_agent/config.toml` yourself. **Leave the project's `base`, `setup` and `test` settings as they
+are.**
+
+Claude only:
+
+```toml
+[[writers]]
+agent = "claude"
+model = "claude-sonnet-5-6"
+effort = "high"
+
+[[advisers]]
+agent = "claude"
+model = "claude-opus-5-6"
+effort = "high"
+```
+
+Codex only:
+
+```toml
+[[writers]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+
+[[advisers]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+```
+
+These are the model names that `veto init` writes by default; if your CLI does not offer one, put in one
+that it does.
+
+## Your own changes, safe mode and uninstalling
+
+In daily use you just tell your lead AI. The commands below use the short name `veto`, which is set up in
+the [manual walkthrough](#manual-walkthrough-and-command-reference).
+
+### Letting in your own work
+
+The door is locked for you too. You let your own work in with your word. **Pick only the one that
+matches:**
+
+Your uncommitted changes in the checkout of `main`:
+
+```bash
+veto allow --said "Let my edit in"
+```
+
+A branch, let in without testing it:
+
+```bash
+veto allow subtract --said "Let the branch subtract in without tests"
+```
+
+Commits that are on `main` without having come through the door:
+
+```bash
+veto allow --outside --said "Those commits on main are mine, keep them"
+```
+
+For uncommitted changes, veto takes what you staged or, if nothing is staged, every changed or deleted
+file that Git already tracks. New files are only listed; `git add` the ones that belong first.
+
+One answer covers one thing. A possible password or key is pointed out, not blocked. What comes in this
+way has not been tested; `veto release` tests it and names it.
+
+### When a `git merge` or `git pull` on `main` is refused
+
+The door refused it, but Git has already put the files into your folder. Do this **before** any
+`veto allow`:
+
+1. Run `veto status`. If it recognises the files, run the `git -C … read-tree -m -u …` command that it
+   prints, exactly as printed.
+2. If it does not, run `git merge --abort` in that folder. If Git says there is no merge to abort, run
+   `git read-tree -m -u <to> <from>` with the two commits from the refusal, which reads
+   `from <from> to <to>`.
+3. If you do not have them, leave everything as it is and ask. Never use `git reset --hard`: it would
+   delete your own uncommitted work.
+
+A refused `git commit` is different: those files are your own, so leave them.
+
+### Safe mode
+
+If veto meets an error it did not foresee while changing things, it shuts the door and says so. `main`
+does not move, not even with an approval, until you end safe mode. `veto status` says what happened,
+where `main` stands and whether there is a newer veto. For that, it lists the version tags of
+`https://github.com/Jasper598/agent-veto.git` and sends nothing about your project (set
+`AGENT_VETO_RELEASES_URL` to an empty string to switch the check off). The details stay in a log on your
+computer.
+
+If there is a newer veto, update first. Then, on your word only:
+
+```bash
+veto init --yes --said "I have read what happened, carry on"
+veto status
+```
+
+Inside Orca, `veto init --yes --item <n>` does the same. veto checks the door, its record, the queue, the
+settings and `main` again, and stays in safe mode if any of them is wrong.
+
+### Uninstalling
+
+> [!WARNING]
+> **After uninstalling, `.shared_agent/` is still on your disk, and Git no longer ignores it.** It holds
+> your plans, the advisers' review texts and test logs. **Delete it, move it elsewhere or ignore it again
+> before you run `git add`**, or these internal notes can end up in a commit and be pushed. The same goes
+> for a `.worktrees/` folder, if you have one.
+
+<!-- walkthrough: uninstall -->
+```bash
+veto uninstall
+veto uninstall --yes
+git status --short
+```
+
+`veto uninstall` lists what would be removed; with `--yes` it removes the hook (and puts back one you had
+before), the `agent-veto.base` setting, the lines it added to `.git/info/exclude`, and its records in
+`.git/agent-veto/`. The last command shows `?? .shared_agent/`: that is the folder the warning is about.
+
+Delete it:
+
+```bash
+rm -rf .shared_agent
+```
+
+Or keep it, hidden from Git:
+
+<!-- walkthrough: keep -->
+```bash
+printf '\n.shared_agent/\n' >> "$(git rev-parse --git-common-dir)/info/exclude"
+git status
+```
+
+`git status` must not list `.shared_agent/`: check that before you run `git add`. The entry gets a line of
+its own even if the file does not end with a new line, and from a linked worktree the command finds the
+same file.
+
+### Last resort: switching the lock off
+
+> [!CAUTION]
+> `git config --unset agent-veto.base` **switches the lock off completely**: Git then accepts any change
+> to `main`. It is only for the owner, and only when not even `veto init` runs. Never let an AI do this
+> on its own.
+
+```bash
+git config --unset agent-veto.base
+```
+
+To lock again, run `veto init --yes` (in safe mode, with `--said` or `--item`). Commits made in the
+meantime are reported as coming from outside the door: claim them with `veto allow --outside`, or move
+`main` back as `veto status` shows. In safe mode they have to be moved back first.
+
+## Manual walkthrough and command reference
+
+Nothing here is needed if your AI does the work. It is for reading what happens underneath, or for running
+it yourself in a plain terminal.
+
+<details>
+<summary><b>Step by step in a terminal: from an empty folder to a released version</b> (click to open)</summary>
+
+You go through one full version by hand, so that you see every step. In daily use your lead AI runs
+these commands for you. Paste the blocks one after another into the same terminal.
+
+### Install by hand
 
 ```bash
 git clone https://github.com/Jasper598/agent-veto.git ~/agent-veto
@@ -61,9 +275,15 @@ For Codex CLI:
 mkdir -p ~/.agents/skills && cp -R ~/agent-veto/skills/agent-veto ~/.agents/skills/
 ```
 
+For Antigravity:
+
+```bash
+mkdir -p ~/.gemini/config/skills && cp -R ~/agent-veto/skills/agent-veto ~/.gemini/config/skills/
+```
+
 The tool is run as `python3 <path-to-skills>/agent-veto/scripts/veto.py -C <repo> <command>`. Everything
 below uses a short name for it. Paste this into your terminal (add it to `~/.bashrc` or `~/.zshrc` to
-keep it):
+keep it). If your AI installed the skill already, point it at the `veto.py` in that skills folder.
 
 <!-- walkthrough: helper -->
 ```bash
@@ -77,11 +297,6 @@ project.
 
 Without `-C`, veto works on the repository you are in. From anywhere else, name it:
 `veto -C ~/demo status`.
-
-## Quickstart: from an empty folder to a released version
-
-You go through one full version by hand, so that you see every step. In daily use your lead AI runs
-these commands for you. Paste the blocks one after another into the same terminal.
 
 ### 1. A project with a first commit
 
@@ -174,12 +389,6 @@ model = "gpt-6.3-astra"
 effort = "high"
 EOF
 ```
-
-**One subscription is enough.** Each adviser is a brand-new session: it has never seen the chat that
-planned or wrote anything, it gets only what the script puts together (the plan, or the changes and
-facts about them), and it reads a throwaway copy of your project. So a writer and an adviser from the
-same company, even the same model, still work. The model names are what `veto init` writes by default;
-if your CLI does not offer one, put in one that it does.
 
 Now install:
 
@@ -323,9 +532,11 @@ git worktree remove ../demo-subtract
 git branch -d subtract
 ```
 
-To remove veto from the demo again, see [Uninstalling](#uninstalling) below.
+To remove veto from the demo again, see [Uninstalling](#uninstalling) above.
 
-## In a plain terminal, or inside Orca
+</details>
+
+### In a plain terminal, or inside Orca
 
 Both use the same commands and the same lock.
 
@@ -333,13 +544,8 @@ Both use the same commands and the same lock.
 in their own worktrees. `veto look` runs the advisers itself and waits. Your decisions are passed with
 `--said '<your exact words>'`.
 
-**Inside Orca.**
-
-1. Turn on Settings → Experimental → Orchestration.
-2. Add the project to Orca: `orca repo add --path "$PWD"`, or in the app.
-3. Tell an agent that has the skill what you want, for example "Set up agent-veto here and plan v0.1.0".
-
-The lead then works the same way, with Orca's own tools:
+**Inside Orca.** Turn on Settings → Experimental → Orchestration and add the project to Orca
+(`orca repo add --path "$PWD"`, or in the app). The lead then works the same way, with Orca's own tools:
 
 - Writers get their own workspaces in the sidebar. Work that is sent back goes to the same chat.
 - `veto look` opens a sidebar workspace for every adviser and returns at once; Orca wakes the lead when
@@ -369,7 +575,7 @@ an adviser fails (no credit, an error) or has not answered after an hour,
 settings about what is still open. Add `--no-look` to `veto start` or `veto release` only when you decide
 that no look is needed.
 
-## Settings
+### Settings
 
 `.shared_agent/config.toml`, which `veto init` writes from what it finds:
 
@@ -385,128 +591,12 @@ that no look is needed.
 | `generated` | files left out of looks at the code (optional) |
 
 With both CLIs installed, `veto init` picks `claude` to write and both to advise. If you pay for only one
-of them, edit only the `[[writers]]` and `[[advisers]]` sections so that they name that one, as the blocks
-in step 2 of the quickstart do. Keep your `base`, `setup` and `test`: pasting a whole block from there
-would replace them.
+of them, see [One subscription only](#one-subscription-only-claude-or-codex).
 
-## Overrides, safe mode and uninstalling
+If you opt in with `git config agent-veto.trustRemote refs/remotes/origin/main`, `main` may also
+fast-forward to commits that remote already has.
 
-### Letting in your own work
-
-The door is locked for you too. You let your own work in with your word. **Pick only the one that
-matches:**
-
-Your uncommitted changes in the checkout of `main`:
-
-```bash
-veto allow --said "Let my edit in"
-```
-
-A branch, let in without testing it:
-
-```bash
-veto allow subtract --said "Let the branch subtract in without tests"
-```
-
-Commits that are on `main` without having come through the door:
-
-```bash
-veto allow --outside --said "Those commits on main are mine, keep them"
-```
-
-For uncommitted changes, veto takes what you staged or, if nothing is staged, every changed or deleted
-file that Git already tracks. New files are only listed; `git add` the ones that belong first.
-
-One answer covers one thing. A possible password or key is pointed out, not blocked. What comes in this
-way has not been tested; `veto release` tests it and names it.
-
-### When a `git merge` or `git pull` on `main` is refused
-
-The door refused it, but Git has already put the files into your folder. Do this **before** any
-`veto allow`:
-
-1. Run `veto status`. If it recognises the files, run the `git -C … read-tree -m -u …` command that it
-   prints, exactly as printed.
-2. If it does not, run `git merge --abort` in that folder. If Git says there is no merge to abort, run
-   `git read-tree -m -u <to> <from>` with the two commits from the refusal, which reads
-   `from <from> to <to>`.
-3. If you do not have them, leave everything as it is and ask. Never use `git reset --hard`: it would
-   delete your own uncommitted work.
-
-A refused `git commit` is different: those files are your own, so leave them.
-
-### Safe mode
-
-If veto meets an error it did not foresee while changing things, it shuts the door and says so. `main`
-does not move, not even with an approval, until you end safe mode. `veto status` says what happened,
-where `main` stands and whether there is a newer veto. For that, it lists the version tags of
-`https://github.com/Jasper598/agent-veto.git` and sends nothing about your project (set
-`AGENT_VETO_RELEASES_URL` to an empty string to switch the check off). The details stay in a log on your
-computer.
-
-If there is a newer veto, update first. Then, on your word only:
-
-```bash
-veto init --yes --said "I have read what happened, carry on"
-veto status
-```
-
-Inside Orca, `veto init --yes --item <n>` does the same. veto checks the door, its record, the queue, the
-settings and `main` again, and stays in safe mode if any of them is wrong.
-
-### Uninstalling
-
-> [!WARNING]
-> **After uninstalling, `.shared_agent/` is still on your disk, and Git no longer ignores it.** It holds
-> your plans, the advisers' review texts and test logs. **Delete it, move it elsewhere or ignore it again
-> before you run `git add`**, or these internal notes can end up in a commit and be pushed. The same goes
-> for a `.worktrees/` folder, if you have one.
-
-<!-- walkthrough: uninstall -->
-```bash
-veto uninstall
-veto uninstall --yes
-git status --short
-```
-
-`veto uninstall` lists what would be removed; with `--yes` it removes the hook (and puts back one you had
-before), the `agent-veto.base` setting, the lines it added to `.git/info/exclude`, and its records in
-`.git/agent-veto/`. The last command shows `?? .shared_agent/`: that is the folder the warning is about.
-
-Delete it:
-
-```bash
-rm -rf .shared_agent
-```
-
-Or keep it, hidden from Git:
-
-<!-- walkthrough: keep -->
-```bash
-printf '\n.shared_agent/\n' >> "$(git rev-parse --git-common-dir)/info/exclude"
-git status
-```
-
-`git status` must not list `.shared_agent/`: check that before you run `git add`. The entry gets a line of
-its own even if the file does not end with a new line, and from a linked worktree the command finds the
-same file.
-
-### Last resort: switching the lock off
-
-> [!CAUTION]
-> `git config --unset agent-veto.base` **switches the lock off completely**: Git then accepts any change
-> to `main`. It is only for the owner, and only when not even `veto init` runs. Never let an AI do this
-> on its own.
-
-```bash
-git config --unset agent-veto.base
-```
-
-To lock again, run `veto init --yes` (in safe mode, with `--said` or `--item`). Commits made in the
-meantime are reported as coming from outside the door: claim them with `veto allow --outside`, or move
-`main` back as `veto status` shows. In safe mode they have to be moved back first.
-
-## Commands
+### Commands
 
 | Command | What it does |
 |---------|--------------|

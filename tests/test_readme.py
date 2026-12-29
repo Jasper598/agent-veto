@@ -236,6 +236,19 @@ class Readmes(helpers.TestCase):
                         clis.append(block.cli)
             self.assertEqual(clis, ["claude", "codex"], name)
 
+    def test_the_writers_and_advisers_shown_for_an_existing_project_work_there(self):
+        kept = 'base = "main"\ntest = ["make test"]\ntest_minutes = 10\nlanguage = "English"\n'
+        for name in READMES:
+            shown = [block.text for block in blocks(name) if block.language == "toml"]
+            self.assertEqual(len(shown), 2, name)
+            for cli, tables in zip(("claude", "codex"), shown):
+                with self.subTest(name, cli=cli):
+                    project = self.project(door=False)
+                    project.write(config.PATH, kept + tables)  # the project's own settings stay
+                    settings = config.load(project.repo())
+                    self.assertEqual({a.agent for a in settings.writers + settings.advisers}, {cli})
+                    self.assertEqual(settings.test, ["make test"])
+
     def test_all_ten_known_limitations_are_there(self):
         for name, heading in zip(READMES, ("## Known limitations", "## 已知限制")):
             with self.subTest(name):
@@ -353,7 +366,10 @@ class Newbie(helpers.TestCase):
             path = tools / "calls.jsonl"
             return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-        walkthrough = [block for block in blocks(readme) if block.stage and block.cli in ("", cli)]
+        found = [block for block in blocks(readme) if block.stage and block.cli in ("", cli)]
+        # Uninstalling is written above the tutorial, where nobody has to open anything to read its warning:
+        # its blocks stand first in the file and are pasted last.
+        walkthrough = sorted(found, key=lambda block: block.stage in ("uninstall", "keep"))
         self.assertEqual([block.stage for block in walkthrough], STAGES)
         text = {block.stage: block.text for block in walkthrough}
         shell = Shell(self, home, env)
