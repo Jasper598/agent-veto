@@ -17,12 +17,16 @@ jobs:
   test:
     name: ${{ matrix.os }}, Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25  # a hosted macOS or Windows runner may take long to start
+    # All tests take about 15 minutes on a fast Windows computer and longer on a hosted runner.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ['3.11', '3.13']
+    env:
+      # On Windows the walkthrough of the READMEs in PowerShell must run: its test fails rather than skips it.
+      VETO_REQUIRE_WINDOWS_WALKTHROUGH: ${{ matrix.os == 'windows-latest' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -44,14 +48,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Run the tests on reftable repositories, if this Git can make them
+      - name: Show what is tested
         run: |
           python -V
           git --version
+      # Nothing is skipped here: a Git that cannot make reftable repositories (before 2.45) fails the job.
+      - name: Make a reftable repository
+        run: |
           probe=$(mktemp -d)
-          GIT_DEFAULT_REF_FORMAT=reftable git init --quiet "$probe"
-          if [ "$(git -C "$probe" rev-parse --show-ref-format)" = reftable ]; then
-            GIT_DEFAULT_REF_FORMAT=reftable python tests/run.py
-          else
-            echo "::notice::Skipped the reftable run: it needs Git 2.45 or newer, and this is $(git --version)."
-          fi
+          git init --quiet --ref-format=reftable "$probe"
+          test "$(git -C "$probe" rev-parse --show-ref-format)" = reftable
+      - name: Run all tests on reftable repositories
+        env:
+          GIT_DEFAULT_REF_FORMAT: reftable
+        run: python tests/run.py
