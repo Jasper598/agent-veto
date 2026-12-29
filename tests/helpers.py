@@ -1,7 +1,8 @@
 """Shared by all tests: real Git and the real hook, in a throwaway world with its own HOME.
 
 Import this first. It replaces HOME and TMPDIR and drops every GIT_* variable except
-GIT_DEFAULT_REF_FORMAT, so nothing of this computer's Git settings reaches a test.
+GIT_DEFAULT_REF_FORMAT, so nothing of this computer's Git settings reaches a test. It also
+sets AGENT_VETO_RELEASES_URL to nothing, if it is not set, so that no test goes online.
 """
 
 import atexit
@@ -32,6 +33,7 @@ for _name in list(os.environ):
         del os.environ[_name]
 os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), TMPDIR=str(TMP),
                   GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
+os.environ.setdefault("AGENT_VETO_RELEASES_URL", "")  # nowhere to look for updates
 tempfile.tempdir = None  # read TMPDIR again
 
 # Put together here so that this repository never holds anything that looks like a key.

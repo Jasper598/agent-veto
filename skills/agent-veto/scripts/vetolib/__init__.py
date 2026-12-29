@@ -1,4 +1,5 @@
 """The modules behind scripts/veto.py."""
 
-VERSION = "0.2.0"
-RELEASES_URL = ""  # the Git repository that releases are published in; empty until there is one
+VERSION = "0.3.0"
+# The Git repository that releases are published in. AGENT_VETO_RELEASES_URL takes its place (updates.py).
+RELEASES_URL = "https://github.com/Jasper598/agent-veto.git"

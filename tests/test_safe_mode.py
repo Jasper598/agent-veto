@@ -227,8 +227,15 @@ class Updates(helpers.TestCase):
             project.git("tag", "-a", "-m", tag, tag)  # annotated, as releases are
         return str(project.root)
 
+    @contextlib.contextmanager
+    def published(self):
+        """Without AGENT_VETO_RELEASES_URL, which helpers.py set: the address in the code counts."""
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGENT_VETO_RELEASES_URL", None)
+            yield
+
     def advice(self, url):
-        with mock.patch.object(vetolib, "RELEASES_URL", url):
+        with mock.patch.object(vetolib, "RELEASES_URL", url), self.published():
             return updates.advice()
 
     def test_a_newer_version_is_recommended(self):
@@ -245,7 +252,6 @@ class Updates(helpers.TestCase):
         self.assertIn("could not check for updates", self.advice(str(self.folder / "nothing")))
 
     def test_no_published_place_yet(self):
-        self.assertEqual(vetolib.RELEASES_URL, "")
         self.assertIn("no published place", self.advice(""))
 
     def fake_git(self, script):
@@ -292,6 +298,35 @@ class Updates(helpers.TestCase):
             # Plain Git is sent to the other repository, which has no tags.
             self.assertEqual(inside.git("ls-remote", "--tags", url), "")
             self.assertIn("veto 99.0.0 is out", self.advice(url))
+
+    def test_this_version_asks_the_address_that_releases_are_published_in(self):
+        self.assertEqual((vetolib.VERSION, vetolib.RELEASES_URL),
+                         ("0.3.0", "https://github.com/Jasper598/agent-veto.git"))
+        seen = self.folder / "seen"
+        # A git that only notes what it was asked: nothing goes online.
+        script = 'echo "args: $*" > %s\necho refs/tags/v99.0.0\n' % shlex.quote(str(seen))
+        with self.fake_git(script), self.published():
+            said = updates.advice()
+        self.assertEqual(seen.read_text(), "args: -c credential.helper= ls-remote --tags --refs %s\n"
+                         % vetolib.RELEASES_URL)
+        self.assertIn("veto 99.0.0 is out and this is veto 0.3.0", said)
+        self.assertIn("It is at %s." % vetolib.RELEASES_URL, said)
+
+    def test_the_environment_variable_takes_the_place_of_the_published_address(self):
+        url = self.releases("v99.0.0")
+        with mock.patch.object(vetolib, "RELEASES_URL", "https://veto.invalid/veto.git"), \
+                mock.patch.dict(os.environ, AGENT_VETO_RELEASES_URL=" %s\n" % url):
+            said = updates.advice()
+        self.assertIn("veto 99.0.0 is out", said)
+        self.assertIn("It is at %s." % url, said)
+
+    def test_an_empty_environment_variable_means_that_there_is_no_published_place(self):
+        for value in ("", " \n"):
+            with mock.patch.dict(os.environ, AGENT_VETO_RELEASES_URL=value), \
+                    mock.patch.object(updates, "_releases") as asked:
+                self.assertEqual(updates.advice(), "There is no published place to look for updates yet. "
+                                                   "This is veto %s." % vetolib.VERSION)
+            asked.assert_not_called()
 
 
 class Commands(merge_helpers.ShopCase):

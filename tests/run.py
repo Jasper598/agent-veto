@@ -41,6 +41,7 @@ def main():
     parser.add_argument("--git", metavar="DIR", help="use the git in this folder")
     parser.add_argument("files", nargs="*", help="test files to run; all by default")
     args = parser.parse_args()
+    os.environ.setdefault("AGENT_VETO_RELEASES_URL", "")  # the tests do not go online to look for updates
     env = dict(os.environ)
     if args.git:
         folder = Path(args.git).resolve()
