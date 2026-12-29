@@ -5,8 +5,9 @@ import os
 import unittest
 from unittest import mock
 
+import helpers
 from install_scene import Installing
-from stand_ins import only_these_clis, script, snapshot
+from stand_ins import only_these_clis, program, script, snapshot
 from vetolib import config, door, install
 
 
@@ -34,7 +35,7 @@ class Init(Installing):
                           ("claude", "claude-opus-5-6")])
         self.assertEqual(settings.language, "English")
         self.assertIn("the lead changes it to the language the owner speaks",
-                      (project.root / config.PATH).read_text())
+                      (project.root / config.PATH).read_text(encoding="utf-8"))
         self.assertEqual(self.lines(project)[-2:], [".shared_agent/", ".worktrees/"])
         self.assertEqual(project.git("status", "--porcelain"), "")
         self.assertEqual([(e["kind"], e["main"]) for e in project.state().entries()], [("init", project.rev())])
@@ -158,6 +159,8 @@ class Found(Installing):
     def test_test_commands_of_the_common_kinds(self):
         real = '{"scripts": {"test": "node t.js"}}'
         npm = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+        # This scene's PATH has no Python: on Windows veto names "python" then, as python3 is often no Python there.
+        pytest = "%s -m pytest -q" % ("python" if helpers.WINDOWS else "python3")
         cases = [
             ({"package.json": real}, (["npm install"], ["npm test"])),
             ({"package.json": real, "package-lock.json": "{}"}, (["npm ci"], ["npm test"])),
@@ -168,8 +171,8 @@ class Found(Installing):
             ({"package.json": npm, "package-lock.json": "{}"}, ([], [])),
             ({"package.json": "not json"}, ([], [])),
             ({"package.json": '{"scripts": null}'}, ([], [])),
-            ({"pytest.ini": ""}, ([], ["python3 -m pytest -q"])),
-            ({"pyproject.toml": '[project]\ndependencies = ["pytest>=8"]\n'}, ([], ["python3 -m pytest -q"])),
+            ({"pytest.ini": ""}, ([], [pytest])),
+            ({"pyproject.toml": '[project]\ndependencies = ["pytest>=8"]\n'}, ([], [pytest])),
             ({"pyproject.toml": "[project]\n"}, ([], [])),
             ({"Cargo.toml": ""}, ([], ["cargo test"])),
             ({"go.mod": ""}, ([], ["go test ./..."])),
@@ -209,23 +212,23 @@ class Found(Installing):
         self.assertEqual(snapshot(project.root), before)
 
     def tools(self, **stand_ins):
-        """Only these tools are on PATH, each a shell script with this text."""
+        """Only these tools are on PATH, each a program that runs this Python code."""
         only_these_clis(self, *stand_ins)
-        for name, text in stand_ins.items():
-            script(self.folder / ("bin " + " ".join(stand_ins)) / name, text)
+        for name, code in stand_ins.items():
+            program(self.folder / ("bin " + " ".join(stand_ins)), name, code)
 
     def roles(self, project):
         settings = config.load(project.repo())
         return [(a.agent, a.model, a.effort) for a in settings.writers + settings.advisers]
 
     def test_without_claude_and_codex_opencode_writes_and_advises(self):
-        self.tools(opencode="printf 'opencode/big-pickle\\ndeepseek/deepseek-flash\\n'\n")
+        self.tools(opencode='print("opencode/big-pickle\\ndeepseek/deepseek-flash")\n')
         project = self.scene()
         self.assertIn("installed CLIs: opencode", self.init(project))
         self.assertEqual(self.roles(project), [("opencode", "opencode/big-pickle", "")] * 2)
 
     def test_with_only_a_tool_that_cannot_advise_here_it_says_what_is_missing(self):
-        self.tools(agy="exit 0\n")
+        self.tools(agy="")
         project = self.scene()
         before = snapshot(project.root)
         out = self.init(project, code=2)
@@ -252,9 +255,9 @@ class Found(Installing):
                            "agent installed": {"agents": [{"id": name} for name in agents_of_orca]},
                            "agent models": [{"agent": name, "models": [{"id": "gemini-x"}]}
                                             for name in agents_of_orca]}
-                cases = "".join('"%s") echo \'%s\' ;;\n' % (command, json.dumps({"ok": True, "result": result}))
-                                for command, result in replies.items())
-                orca = script(self.folder / "orca", 'case "$1 $2" in\n%s*) exit 1 ;;\nesac\n' % cases)
+                answers = {command: json.dumps({"ok": True, "result": result}) for command, result in replies.items()}
+                orca = program(self.folder, "orca", "import sys\n\nanswer = %r.get(' '.join(sys.argv[1:3]))\n"
+                               "if answer is None:\n    sys.exit(1)\nprint(answer)\n" % answers)
                 with mock.patch.dict(os.environ, ORCA_CLI_COMMAND=str(orca), ORCA_AGENT_SESSION_ID="session-1"):
                     out = self.init(project)
                 self.assertIn("agents of Orca: ", out)

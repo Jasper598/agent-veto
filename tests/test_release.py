@@ -170,14 +170,15 @@ class Releasing(ShopCase):
         self.assert_clean(project)
 
     def test_a_stop_while_it_tests_leaves_no_list(self):
-        pipe = Pipe(self.folder / "pipe")
+        pipe = Pipe(self)
         project = self.shop(test=(pipe.hang(),))
         process = subprocess.Popen(
             [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "release", "v1", "--no-look"],
-            cwd=project.root, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            cwd=project.root, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, **helpers.to_be_stopped())
         self.addCleanup(process.kill)
         pipe.started()
-        process.send_signal(signal.SIGTERM)
+        helpers.interrupt(process, signal.SIGTERM)
         out, err = process.communicate(timeout=WAIT)
         self.assertEqual(process.returncode, 2, out + err)
         self.assertIn("stopped before it was done", err)

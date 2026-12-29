@@ -11,6 +11,7 @@ from unittest import mock
 import helpers
 from look_scene import LookCase, removal
 from merge_helpers import WAIT, Pipe
+from stand_ins import program_file
 
 STOPPED = "stopped before it was done"
 
@@ -66,7 +67,7 @@ class Here(LookCase):
     def test_either_cli_alone_is_enough(self):
         for adviser, missing in (("codex", "claude"), ("claude", "codex")):
             self.stand_in(adviser)
-            (self.fakes / missing).unlink(missing_ok=True)
+            program_file(self.fakes, missing).unlink(missing_ok=True)
             project = self.scene(advisers=(adviser + " answers",))
             before = self.untouched(project)
             self.look(project, "plan", "v1")
@@ -134,9 +135,8 @@ class Here(LookCase):
     def hanging(self):
         """A project whose adviser hangs with a child of its own, and the pipe that both hold open."""
         project = self.scene(advisers=("codex hangs",))
-        pipe = Pipe(self.folder / "pipe")
-        self.addCleanup(os.close, pipe.fd)
-        (self.fakes / "pipe").write_text(str(self.folder / "pipe"))
+        pipe = Pipe(self)
+        (self.fakes / "pipe").write_text(str(pipe.port))
         return project, pipe
 
     def test_after_the_time_limit_the_advisers_and_their_clone_are_gone(self):
@@ -157,10 +157,11 @@ class Here(LookCase):
         before = self.untouched(project)
         process = subprocess.Popen(
             [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "look", "plan", "v1"], cwd=project.root,
-            text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, **helpers.to_be_stopped())
         self.addCleanup(process.kill)
         pipe.started()
-        process.send_signal(signal.SIGTERM)
+        helpers.interrupt(process, signal.SIGTERM)
         out, err = process.communicate(timeout=WAIT)
         self.assertEqual(process.returncode, 2, out + err)
         self.assertIn(STOPPED, err)

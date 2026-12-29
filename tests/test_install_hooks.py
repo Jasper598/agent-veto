@@ -59,7 +59,7 @@ class Hooks(Installing):
                                 project.root)
         holder.stdout.readline()
         waiting = [subprocess.Popen([sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "init", "--yes"],
-                                    cwd=project.root, text=True, stdin=subprocess.DEVNULL,
+                                    cwd=project.root, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(2)]
         for process in waiting:
             self.assertIn("waiting for another veto command", process.stderr.readline())  # it has planned

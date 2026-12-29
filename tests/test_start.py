@@ -106,7 +106,8 @@ class Starting(helpers.TestCase):
         with self.project_.state().lock():
             done = subprocess.run(
                 [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "start", "v1", "--no-look", "--said", "go"],
-                cwd=self.project_.root, text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+                cwd=self.project_.root, encoding="utf-8", errors="replace", capture_output=True,
+                stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn("waiting for another veto", done.stderr)
         self.assertEqual([entry["kind"] for entry in self.project_.state().entries()], ["init", "start"])

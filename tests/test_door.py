@@ -38,10 +38,12 @@ class Door(helpers.TestCase):
 
     def test_restores_a_missing_old_damaged_or_dead_hook(self):
         older = b"#!/bin/sh\n# agent-veto: an older rule\nexit 0\n"
-        for harm in (self.hook.unlink, lambda: self.hook.write_bytes(older),
-                     lambda: self.hook.write_bytes(door.HOOK[:100]),
-                     lambda: self.hook.write_bytes(door.HOOK.replace(b"\n", b"\r\n")),
-                     lambda: self.hook.chmod(0o644)):
+        harms = [self.hook.unlink, lambda: self.hook.write_bytes(older),
+                 lambda: self.hook.write_bytes(door.HOOK[:100]),
+                 lambda: self.hook.write_bytes(door.HOOK.replace(b"\n", b"\r\n"))]
+        if not helpers.WINDOWS:  # Windows keeps no mark that says a file can be run
+            harms.append(lambda: self.hook.chmod(0o644))
+        for harm in harms:
             harm()
             self.assertEqual(self.check(), [self.hook])
             self.assertEqual(self.hook.read_bytes(), door.HOOK)
@@ -67,7 +69,8 @@ class Door(helpers.TestCase):
 
     def test_hooks_switched_off(self):
         self.project_.git("config", "core.hooksPath", "/dev/null")
-        with self.assertRaisesRegex(Attention, "/dev/null"):
+        # On Windows Git, and veto with it, takes /dev/null for a folder of that name, outside the repository.
+        with self.assertRaisesRegex(Attention, r"[/\\]dev[/\\]null[/\\]reference-transaction is missing"):
             self.check()
 
     def test_a_hook_under_version_control_is_not_written(self):
@@ -163,7 +166,7 @@ class Door(helpers.TestCase):
         linked = self.project_.worktree("login")
         self.project_.git("config", "core.hooksPath", "githooks")
         (self.project_.root / "githooks").mkdir()
-        os.symlink(self.project_.root / "githooks", linked / "githooks")
+        helpers.link_folder(self.project_.root / "githooks", linked / "githooks")
         place = self.project_.root / "githooks" / "reference-transaction"
         self.assertEqual(door.hook_places(self.project_.repo()), [place])
         self.assertEqual(self.check(), [place])
@@ -177,7 +180,7 @@ class Door(helpers.TestCase):
                            (linked / "readme.txt", False), (nested / "readme.txt", False),
                            (self.folder / "elsewhere/x", False), (linked / ".git", False)):
             self.assertEqual(door.can_write(repo, path), fine, path)
-        os.symlink(self.folder, self.project_.root / "link out")
+        helpers.link_folder(self.folder, self.project_.root / "link out")
         self.assertFalse(door.can_write(repo, self.project_.root / "link out" / "x"))
 
     def test_ours_or_not(self):

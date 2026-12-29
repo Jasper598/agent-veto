@@ -11,7 +11,7 @@ import helpers
 import merge_helpers
 from merge_helpers import BROKEN, answers, good
 from stand_ins import script
-from vetolib import install, safe_mode
+from vetolib import install, osutil, safe_mode
 from vetolib.status import snapshot
 
 NOTHING_BACK = "sent back and not fixed: nothing"
@@ -426,7 +426,8 @@ class TheDoor(Status):
 
     def run_as_printed(self, command):
         """From a folder that has nothing to do with the project."""
-        return subprocess.run(command, shell=True, cwd=self.folder, text=True, capture_output=True)
+        return subprocess.run(command, shell=True, cwd=self.folder, encoding="utf-8", errors="replace",
+                              capture_output=True)
 
     def moved_back(self, project, out):
         # The yes may come much later: the commands to run are the ones printed then.
@@ -501,7 +502,8 @@ class TheDoor(Status):
         chain = self.commands(self.status(project, code=2))
         project.git("checkout", "--quiet", "-b", "other", was)
         other = project.commit({"theirs.txt": "kept\n"})
-        self.assertEqual(self.run_as_printed(chain).returncode, 0)
+        done = self.run_as_printed(chain)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((project.rev(), project.rev("other")), (was, other))
         self.assertEqual(((project.root / "theirs.txt").read_text(), project.git("status", "--porcelain")),
                          ("kept\n", ""))
@@ -538,7 +540,7 @@ class TheDoor(Status):
         self.assertNotEqual(project.git("merge", "--quiet", "banner", check=False).returncode, 0)
         out = self.status(project)
         self.assertIn("holds the files of banner", out)
-        command = "git -C %s read-tree -m -u %s %s" % (shlex.quote(str(project.root)), tip, main)
+        command = "git -C %s read-tree -m -u %s %s" % (osutil.quote(str(project.root)), tip, main)
         self.assertIn(command, out)
         self.assertEqual(self.run_as_printed(command).returncode, 0)
         self.assertFalse((project.root / "banner.txt").exists())
@@ -602,7 +604,7 @@ class TheDoor(Status):
         self.assertIn("waiting to go in: nothing", out)
 
     def test_while_a_merge_is_running(self):
-        gate = merge_helpers.Gate(self.folder)
+        gate = merge_helpers.Gate(self)
         project = self.shop(setup=[gate.command])
         # A hooks folder of its own in every worktree: the temporary checkout has none, and is not one.
         project.git("config", "core.hooksPath", ".husky")

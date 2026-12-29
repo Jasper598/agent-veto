@@ -2,7 +2,6 @@
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 import unittest
@@ -52,12 +51,12 @@ class Batches(merge_helpers.ShopCase):
         self.assertEqual((back["commit"], back["detail"]), (project.rev("t3"), []))
         log = Path(back["log"])
         self.assertEqual(log.parent, project.root / ".shared_agent" / "logs")
-        self.assertIn("AssertionError: total", log.read_text())
+        self.assertIn("AssertionError: total", log.read_text(encoding="utf-8", errors="replace"))
         # The reason, the log and its end come last, ready to be passed to the writer.
         after = done.stdout.split("\n--- t3 at %s was sent back: tests failed ---\n" % project.rev("t3")[:12])[1]
         self.assertIn(back["log"], after)
         self.assertIn("AssertionError: total", after)
-        self.assertIn("$ " + merge_helpers.CHECKS, log.read_text())
+        self.assertIn("$ " + merge_helpers.CHECKS, log.read_text(encoding="utf-8", errors="replace"))
 
         # The writer takes main in, fixes its own change, and it goes in.
         tree = project.worktree("t3")
@@ -171,20 +170,20 @@ class Testing(merge_helpers.ShopCase):
     def changed_during_the_first_round(self, text):
         """A project with `a`, `bad` and `b`; while `a` and `bad` are tested the settings become `text`."""
         new = self.folder / "new settings"
-        swap = "if [ -f %s ]; then mv %s {config}; fi" % ((shlex.quote(str(new)),) * 2)
         project = self.shop()
         config = project.root / ".shared_agent" / "config.toml"
-        old = config.read_text().replace("setup = [", "setup = [%s, " % json.dumps(
-            swap.format(config=shlex.quote(str(config)))))
-        config.write_text(old)
-        new.write_text(text(old))
+        swap = helpers.python_command("import os, sys; os.path.exists(sys.argv[1]) and os.replace(*sys.argv[1:])",
+                                      new, config)
+        old = config.read_text(encoding="utf-8").replace("setup = [", "setup = [%s, " % json.dumps(swap))
+        config.write_text(old, encoding="utf-8")
+        new.write_text(text(old), encoding="utf-8")
         project.work("a", good("a"))
         project.work("bad", BROKEN)
         project.work("b", good("b"))
         return project
 
     def test_the_settings_are_read_again_before_every_round(self):
-        stricter = json.dumps([merge_helpers.CHECKS, "test ! -f b.py"])
+        stricter = json.dumps([merge_helpers.CHECKS, helpers.missing("b.py")])
         project = self.changed_during_the_first_round(
             lambda old: old.replace("test = %s" % json.dumps([merge_helpers.CHECKS]), "test = " + stricter))
         done = self.merge(project, "a", "bad", "b", code=1)
@@ -200,11 +199,10 @@ class Testing(merge_helpers.ShopCase):
         self.assertEqual(waiting(project), ["b"])
 
     def test_every_setup_then_every_test_command_until_one_fails(self):
-        order = shlex.quote(str(self.folder / "order"))
-        step = "echo %s >> " + order
+        step = "echo %s >> " + helpers.command(self.folder / "order")
         project = self.shop(setup=[step % "setup", "echo ready > made-by-setup"],
-                            test=[step % "first" + " && test -f made-by-setup", "test ! -f bad",
-                                  step % "last"])
+                            test=[step % "first" + " && " + helpers.present("made-by-setup"),
+                                  helpers.missing("bad"), step % "last"])
         project.work("bad", {"bad": ""})
         self.merge(project, "bad", code=1)
         self.assertEqual((self.folder / "order").read_text().split(),
@@ -212,24 +210,27 @@ class Testing(merge_helpers.ShopCase):
                           "setup", "first", "last"])  # main itself
 
     def test_no_git_variables_and_no_input(self):
-        project = self.shop(test=['test -z "$(env | grep "^GIT_")"', "if read answer; then exit 1; fi"])
+        no_git = helpers.python_command("import os, sys; sys.exit(any(n.startswith('GIT_') for n in os.environ))")
+        no_input = helpers.python_command("import sys; sys.exit(bool(sys.stdin.read()))")
+        project = self.shop(test=[no_git, no_input])
         project.work("a", good("a"))
         with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "x", "GIT_DIR": str(project.root / ".git")}):
             done = subprocess.run([sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "merge", "a"],
-                                  cwd=project.root, input="something\n", text=True, capture_output=True)
+                                  cwd=project.root, input="something\n", encoding="utf-8", errors="replace",
+                                  capture_output=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_output_goes_straight_to_the_log_and_only_its_end_is_printed(self):
-        noise = "%s -c \"print('\\n'.join('line %%d' %% n for n in range(100)))\"" % shlex.quote(sys.executable)
-        gate = merge_helpers.Gate(self.folder)
-        project = self.shop(test=[noise + "; " + gate.command, merge_helpers.CHECKS])
+        noise = helpers.python_command("for n in range(100): print('line', n)")
+        gate = merge_helpers.Gate(self)
+        project = self.shop(test=[noise, gate.command, merge_helpers.CHECKS])
         project.work("bad", BROKEN)
         process = self.start(project, "bad")
         gate.reached()
         # Still running, and the output is already in the file.
         (log,) = (project.root / ".shared_agent" / "logs").iterdir()
         self.assertRegex(log.name, r"^\d{4}-\d\d-\d\dT\d{6}\.\d{6}Z-[0-9a-f]{12}\.log$")
-        self.assertIn("line 99\n", log.read_text())
+        self.assertIn("line 99\n", log.read_text(encoding="utf-8", errors="replace"))
         gate.open()
         out, _ = self.end(process, code=1)
         printed = out.split("Its last lines:\n")[1].splitlines()

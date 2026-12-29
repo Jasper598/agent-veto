@@ -9,7 +9,22 @@ from pathlib import Path
 from unittest import mock
 
 import helpers
+from stand_ins import program
 from vetolib.repo import Attention, GitError, Repo
+
+# A git whose `worktree list` fails: TRIES is where each try is noted, FAILURES how many of them fail.
+FLAKY_GIT = """
+import subprocess, sys
+
+if sys.argv[1:3] == ["worktree", "list"]:
+    with open(TRIES, "a") as tries:
+        tries.write("try\\n")
+    with open(TRIES) as tries:
+        if len(tries.read().split()) <= FAILURES:
+            print("fatal: failed to read commondir", file=sys.stderr)
+            sys.exit(128)
+sys.exit(subprocess.call([GIT, *sys.argv[1:]]))
+"""
 
 
 class Finding(helpers.TestCase):
@@ -47,12 +62,8 @@ class Finding(helpers.TestCase):
         """A `git` first on PATH whose `worktree list` fails `failures` times. Returns (PATH, tries)."""
         folder, tries = self.folder / "flaky", self.folder / "tries"
         folder.mkdir()
-        (folder / "git").write_text(
-            '#!/bin/sh\nif [ "$1 $2" = "worktree list" ]; then\n'
-            '  echo try >> "%s"\n'
-            '  if [ $(wc -l < "%s") -le %d ]; then echo "fatal: failed to read commondir" >&2; exit 128; fi\n'
-            'fi\nexec "%s" "$@"\n' % (tries, tries, failures, shutil.which("git")))
-        (folder / "git").chmod(0o755)
+        program(folder, "git", "TRIES, FAILURES, GIT = %r, %d, %r\n" % (str(tries), failures, shutil.which("git"))
+                + FLAKY_GIT)
         return "%s%s%s" % (folder, os.pathsep, os.environ["PATH"]), tries
 
     def test_a_worktree_list_that_fails_for_a_moment_is_asked_again(self):
@@ -285,7 +296,7 @@ class Combining(helpers.TestCase):
         self.project_.work("y", {"price.txt": "98\n"})
         ran = self.folder / "ran"
         for name in ("prepare-commit-msg", "post-merge", "post-checkout", "post-index-change"):
-            hook = self.project_.write(".git/hooks/" + name, '#!/bin/sh\ntouch "%s"\nexit 1\n' % ran)
+            hook = self.project_.write(".git/hooks/" + name, '#!/bin/sh\ntouch "%s"\nexit 1\n' % ran.as_posix())
             hook.chmod(0o755)
         self.assertEqual(self.combine("x", "y"), [[], ["price.txt"]])  # merged, and a merge undone
         self.assertFalse(ran.exists())
@@ -352,17 +363,44 @@ class LeftByARefusedMerge(helpers.TestCase):
 class Runner(helpers.TestCase):
     """tests/run.py itself."""
 
+    def run_tests(self, runner, *args):
+        return subprocess.run([sys.executable, "-B", str(runner), *args], capture_output=True, encoding="utf-8",
+                              errors="replace")
+
     def refused(self, content, mode):
-        git = self.folder / "git"
+        git = self.folder / ("git.exe" if helpers.WINDOWS else "git")
         git.write_text(content)
         git.chmod(mode)
-        done = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("run.py")),
-                               "--git", str(self.folder), "test_config.py"], capture_output=True, text=True)
+        done = self.run_tests(Path(__file__).with_name("run.py"), "--git", str(self.folder), "test_config.py")
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("cannot be run", done.stderr)
         self.assertEqual(done.stdout, "")
 
+    def test_it_counts_what_ran_and_what_was_skipped_and_fails_when_nothing_ran(self):
+        runner = self.folder / "run.py"  # it runs the test files that lie next to it
+        shutil.copy(Path(__file__).with_name("run.py"), runner)
+        head = "import unittest\n\n\nclass Some(unittest.TestCase):\n"
+        skipped = "    @unittest.skip('not here')\n    def test_skipped(self):\n        pass\n"
+        (self.folder / "test_some.py").write_text(head + "    def test_one(self):\n        pass\n\n" + skipped)
+        done = self.run_tests(runner)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("/ %s (os.name %s) / refs: " % (sys.platform, os.name), done.stdout.splitlines()[0])
+        self.assertIn("ok   test_some (1 run, 1 skipped)\n1 tests run, 1 skipped, 0 file(s) failed\n", done.stdout)
+
+        (self.folder / "test_none.py").write_text("import unittest\n")  # a file without a test
+        done = self.run_tests(runner)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("FAIL test_none (0 run)", done.stdout)
+
+        (self.folder / "test_some.py").write_text(head + skipped)  # nothing but what is skipped
+        done = self.run_tests(runner, "test_some.py")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("FAIL no test ran\n0 tests run, 1 skipped, 0 file(s) failed\n", done.stdout)
+
     def test_a_git_that_cannot_be_run_stops_it(self):
+        if helpers.WINDOWS:
+            self.refused("not a program\n", 0o755)  # named git.exe
+            return
         self.refused("#!/bin/sh\necho git version 9.9.9\n", 0o644)  # not executable
         self.refused("#!/no/such/interpreter\n", 0o755)
         self.refused("#!/bin/sh\nexit 1\n", 0o755)
@@ -461,8 +499,7 @@ class CommandLine(helpers.TestCase):
         project = self.project()
         fake = self.folder / "old"
         fake.mkdir()
-        (fake / "git").write_text('#!/bin/sh\n[ "$1" = version ] && echo "git version 2.28.0"\nexit 0\n')
-        (fake / "git").chmod(0o755)
+        program(fake, "git", 'import sys\n\nif sys.argv[1:2] == ["version"]:\n    print("git version 2.28.0")\n')
         with mock.patch.dict(os.environ, {"PATH": "%s%s%s" % (fake, os.pathsep, os.environ["PATH"])}):
             done = project.veto("status", skill=self.skill)
         self.assertEqual(done.returncode, 2, done.stderr)
@@ -472,7 +509,7 @@ class CommandLine(helpers.TestCase):
         code = ("import runpy, sys; sys.version_info = (3, 10, 4); "
                 "runpy.run_path(sys.argv[1], run_name='__main__')")
         done = subprocess.run([sys.executable, "-c", code, str(helpers.SKILL / "scripts" / "veto.py"), "status"],
-                              capture_output=True, text=True)
+                              capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(done.returncode, 2)
         self.assertEqual(done.stderr, "veto needs Python 3.11 or newer, and this is Python 3.10.\n")
 

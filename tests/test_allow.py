@@ -6,6 +6,7 @@ import unittest
 import helpers
 from allow_scene import Allowing
 from stand_ins import FakeOrca, said
+from vetolib import osutil
 
 
 class OwnWork(Allowing):
@@ -75,7 +76,7 @@ class OwnWork(Allowing):
         self.assertNotEqual(refused.returncode, 0)
         out = self.allow(project, "--said", "my change", code=2)
         self.assertEqual((project.rev(), self.came_in(project)), (before, []))
-        command = "git -C %s read-tree -m -u %s %s" % (shlex.quote(str(project.root)), tip, before)
+        command = "git -C %s read-tree -m -u %s %s" % (osutil.quote(str(project.root)), tip, before)
         self.assertIn(command, out)
         project.git(*shlex.split(command)[1:])
         self.assertEqual(project.git("status", "--porcelain"), "")

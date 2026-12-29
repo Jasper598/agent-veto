@@ -12,7 +12,6 @@ import json
 import queue
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -156,8 +155,8 @@ class OnlyTheOwner(PanelCase):
     def test_the_command_serves_until_ctrl_c(self):
         process = subprocess.Popen(
             [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "panel", "--no-open"],
-            cwd=self.shop().root, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+            cwd=self.shop().root, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, **helpers.to_be_stopped())
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         watchdog = threading.Timer(WAIT, process.kill)  # a line that never comes must not hang the test
@@ -166,7 +165,7 @@ class OnlyTheOwner(PanelCase):
         link = urlsplit(process.stdout.readline().partition("veto panel: ")[2].strip())
         self.assertEqual(process.stdout.readline(), "Press Ctrl+C to stop veto panel.\n")
         self.assertEqual(self.ask(link.port, "/?" + link.query)[0], 200)
-        process.send_signal(signal.SIGINT)
+        helpers.interrupt(process)
         out, err = process.communicate(timeout=WAIT)
         self.assertEqual((process.returncode, out), (0, "\nveto panel stopped.\n"), err)
         self.assertNotIn(link.query.partition("=")[2], err)
@@ -206,7 +205,7 @@ class Polling(PanelCase):
         project.work("broken", {"check_broken.py": check}, markup)
         self.merge(project, "broken", code=1)
         refusal = [entry for entry in project.state().entries() if entry["kind"] == "back"][-1]
-        self.assertIn(KEY, (project.root / refusal["log"]).read_text())
+        self.assertIn(KEY, (project.root / refusal["log"]).read_text(encoding="utf-8", errors="replace"))
         fields = {name: value for name, value in refusal.items() if name not in ("kind", "at")}
         project.state().append("back", **{**fields, "detail": [markup]})
         server = self.serve(project)

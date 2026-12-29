@@ -21,7 +21,7 @@ import helpers
 from allow_scene import Allowing
 from install_scene import Installing
 from merge_helpers import BROKEN, answers, good
-from stand_ins import FakeOrca, cut_everywhere, said, script, snapshot
+from stand_ins import FakeOrca, cut_everywhere, quiet, said, snapshot
 from vetolib import door, safe_mode
 
 
@@ -48,7 +48,7 @@ def leftovers(project):
 
 # --- veto merge
 
-MERGE_TEST = "test ! -e check_broken.py"
+MERGE_TEST = helpers.missing("check_broken.py")
 
 
 def merge_scene(folder):
@@ -136,7 +136,7 @@ def install_scene(folder, installed=False, env=None):
     if installed:
         done = subprocess.run(
             [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "init", "--yes"],
-            cwd=project.root, env=env, capture_output=True, text=True)
+            cwd=project.root, env=env, capture_output=True, encoding="utf-8", errors="replace")
         assert done.returncode == 0, done.stdout + done.stderr
     return project, before
 
@@ -169,8 +169,8 @@ def installed(project, before, veto):
     """How an installation stands, and whether uninstalling it gives everything back."""
     seen = {
         "locked": [door.probe(project.repo(), root) for root in (project.root, linked_of(project))],
-        "excluded": sorted((project.root / ".git" / "info" / "exclude").read_text().splitlines()),
-        "settings": (project.root / ".shared_agent" / "config.toml").read_text(),
+        "excluded": sorted((project.root / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()),
+        "settings": (project.root / ".shared_agent" / "config.toml").read_text(encoding="utf-8"),
         "record": [e["kind"] for e in project.state().entries()],
         # Looked for before uninstalling, which would clear them away too.
         "temporary files": [path.name for path in project.root.parent.rglob(".veto-tmp-*")
@@ -281,7 +281,7 @@ class PowerCut(unittest.TestCase):
         clis = folder / "model clis"
         clis.mkdir()
         for name in ("claude", "codex"):
-            script(clis / name, "exit 0\n")
+            quiet(clis, name)
         maker = Installing()
         maker.folder = folder
         FakeOrca(maker).events(said("go", answers=None))

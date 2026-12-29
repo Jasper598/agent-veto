@@ -9,8 +9,6 @@ import contextlib
 import io
 import json
 import os
-import shlex
-import signal
 import subprocess
 import sys
 import threading
@@ -22,19 +20,12 @@ from unittest import mock
 import helpers
 import veto
 from look_scene import FILES, PLAN, LookCase, removal
-from stand_ins import TOOLS, script
+from stand_ins import only_tools, program, program_file
 from vetolib import agents, config, look, safe_mode
 from vetolib.repo import Attention
 
 KEY = "sk-" + "a1B2c3D4" * 4
 SECRET = "VETO_TEST_ADVISER_KEY"  # the variable that the api rows name
-
-
-def fake(folder, name, code):
-    """A stand-in for `name` in `folder`, written in Python."""
-    path = script(folder / name, "")
-    path.write_text("#!%s\n%s" % (sys.executable, code))
-    return path
 
 
 def completion(content, reason="stop"):
@@ -155,7 +146,9 @@ class Settings(helpers.TestCase):
     def test_a_missing_key_blocks_nothing_and_no_test_run_sees_the_keys(self):
         project = self.project_
         project.configure(advisers=[{"api_base": "https://api.example.com/v1", "model": "m", "api_key_env": SECRET}],
-                          test=['test -z "$%s" && test "$VETO_TEST_OTHER" = kept' % SECRET])
+                          test=[helpers.python_command(
+                              "import os, sys; sys.exit(bool(os.environ.get('%s')) or "
+                              "os.environ.get('VETO_TEST_OTHER') != 'kept')" % SECRET)])
         config.load(project.repo())  # the variable is not set here, and nothing minds
         project.start_version()
         project.work("login", {"login.py": "L = 1\n"})
@@ -216,14 +209,13 @@ class Catalog(helpers.TestCase):
         super().setUp()
         self.fakes = self.folder / "fakes"
         self.fakes.mkdir()
-        for name, target in TOOLS.items():
-            (self.fakes / name).symlink_to(target)
-        fake(self.fakes, "orca", ORCA_CATALOG)
-        script(self.fakes / "opencode",
-               "printf 'opencode/big-pickle\\nWarning: this line names no model\\ndeepseek/deepseek-flash\\n'\n")
+        path = only_tools(self.fakes)
+        program(self.fakes, "orca", ORCA_CATALOG)
+        program(self.fakes, "opencode",
+                'print("opencode/big-pickle\\nWarning: this line names no model\\ndeepseek/deepseek-flash")\n')
         environment = {name: value for name, value in os.environ.items()
                        if not (name.startswith("ORCA_") or name.endswith("_API_KEY"))}
-        environment.update(PATH=str(self.fakes), ORCA_CLI_COMMAND=str(self.fakes / "orca"),
+        environment.update(PATH=path, ORCA_CLI_COMMAND=str(program_file(self.fakes, "orca")),
                            ORCA_AGENT_SESSION_ID="session-1")
         patch = mock.patch.dict(os.environ, environment, clear=True)
         patch.start()
@@ -281,6 +273,7 @@ OPENCODE = r'''
 import json, sys
 from pathlib import Path
 
+sys.stdin.reconfigure(encoding="utf-8")  # as veto writes it, on Windows too
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
 with open(here / "opencode.jsonl", "a") as log:
@@ -296,10 +289,11 @@ COMMAND = r'''
 import json, os, sys
 from pathlib import Path
 
+sys.stdin.reconfigure(encoding="utf-8")  # as veto writes it, on Windows too
 here = Path(__file__).resolve().parent
 with open(here / "command.jsonl", "a") as log:
     log.write(json.dumps({"stdin": sys.stdin.read(), "env": dict(os.environ), "cwd": os.getcwd(),
-                          "prompt": Path(os.environ["VETO_PROMPT_FILE"]).read_text(),
+                          "prompt": Path(os.environ["VETO_PROMPT_FILE"]).read_text(encoding="utf-8"),
                           "files": os.listdir(".")}) + "\n")
 how = os.environ["VETO_MODEL"]
 if how == "writes":
@@ -348,7 +342,7 @@ class Asking(LookCase):
     def asked(self, *advisers):
         """A project whose advisers are these rows, with a plan of v1."""
         project = self.project(FILES)
-        project.configure(advisers=list(advisers), test=["true"], generated=["*.lock"])
+        project.configure(advisers=list(advisers), test=["exit 0"], generated=["*.lock"])
         project.write(".shared_agent/plans/v1.md", PLAN)
         return project
 
@@ -356,7 +350,7 @@ class Asking(LookCase):
         return {"api_base": provider.base, "model": "reviewer", "api_key_env": SECRET, **row}
 
     def answer(self, project, name="plan-1"):
-        return (self.looks_folder(project) / (name + ".md")).read_text()
+        return (self.looks_folder(project) / (name + ".md")).read_text(encoding="utf-8")
 
     def assert_no_answer(self, project, out, why):
         self.assertIn(why, out)
@@ -460,7 +454,8 @@ class Asking(LookCase):
         closed = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         closed.server_close()
         project = self.asked({"api_base": "http://127.0.0.1:%d/v1" % closed.server_address[1], "model": "m"})
-        self.assert_no_answer(project, self.look(project, "plan", "v1", code=2), "Connection refused")
+        refused = "WinError 10061" if helpers.WINDOWS else "Connection refused"
+        self.assert_no_answer(project, self.look(project, "plan", "v1", code=2), refused)
         del os.environ[SECRET]
         provider = Provider(self)
         project = self.asked(self.api(provider))
@@ -478,7 +473,7 @@ class Asking(LookCase):
         self.assertEqual(self.answer(project), "Advice in parts.")
 
     def test_opencode_is_asked_on_this_computer(self):
-        fake(self.fakes, "opencode", OPENCODE)
+        program(self.fakes, "opencode", OPENCODE)
         project = self.asked({"agent": "opencode", "model": "deepseek/deepseek-flash", "effort": "max"})
         self.look(project, "plan", "v1")
         [call] = self.calls("opencode")
@@ -490,7 +485,8 @@ class Asking(LookCase):
                               "opencode ended with 1: model unavailable")
 
     def test_a_command_of_ones_own_answers_in_its_file_or_on_standard_output(self):
-        command = shlex.join([sys.executable, str(fake(self.fakes, "review", COMMAND))])
+        (self.fakes / "review.py").write_text(COMMAND, encoding="utf-8")
+        command = helpers.command(sys.executable, "-B", self.fakes / "review.py")
         provider = Provider(self)  # only for its key, which the command must not see
         for how, answer, why in (("writes", "Written into the file.\n", None), ("prints", "Printed.\n", None),
                                  ("fails", None, "the command ended with 3"),
@@ -536,7 +532,7 @@ class Asking(LookCase):
         self.assertNotIn("--effort", start["argv"])
 
     def test_in_orca_opencode_gets_its_workspace_before_it_is_started(self):
-        fake(self.fakes, "orca", ORCA_WITH_WORKTREES)
+        program(self.fakes, "orca", ORCA_WITH_WORKTREES)
         for number, how in enumerate(("ok", "fail")):
             with self.subTest(how=how):
                 project = self.asked({"agent": "opencode", "model": "opencode/big-pickle"})
@@ -588,8 +584,8 @@ class Panel(helpers.TestCase):
         # It serves until Ctrl+C, so it gets one as soon as it has said that it listens.
         process = subprocess.Popen(
             [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "panel", "--no-open"], cwd=project.root,
-            text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, **helpers.to_be_stopped())
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         watchdog = threading.Timer(60, process.kill)
@@ -600,7 +596,7 @@ class Panel(helpers.TestCase):
             said += line
             if line.startswith("Press Ctrl+C"):
                 break
-        process.send_signal(signal.SIGINT)
+        helpers.interrupt(process)
         out, err = process.communicate(timeout=60)
         self.assertEqual(process.returncode, 0, said + out + err)
         self.assertIn("veto is in safe mode", said)

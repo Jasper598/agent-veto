@@ -263,7 +263,7 @@ class Checkouts(helpers.TestCase):
     def test_the_projects_hooks_do_not_run_in_it(self):
         ran = self.folder / "ran"
         for name in ("post-checkout", "post-index-change"):
-            self.project_.write(".git/hooks/" + name, '#!/bin/sh\ntouch "%s"\nexit 1\n' % ran).chmod(0o755)
+            self.project_.write(".git/hooks/" + name, '#!/bin/sh\ntouch "%s"\nexit 1\n' % ran.as_posix()).chmod(0o755)
         with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
             self.assertEqual((path / "readme.txt").read_text(), "base\n")
         self.assertFalse(ran.exists())
@@ -308,7 +308,7 @@ class Checkouts(helpers.TestCase):
             ways["sparse index"] = command("--sparse-index")
 
         def files(folder):
-            return sorted(str(p.relative_to(folder)) for p in folder.rglob("*")
+            return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*")
                           if p.is_file() and ".git" not in p.relative_to(folder).parts)
 
         def settings(project):
