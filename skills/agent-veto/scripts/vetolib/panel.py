@@ -21,7 +21,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from vetolib import agents, config, leaks, status
+from vetolib import config, leaks, status
 from vetolib.repo import Attention, Repo
 
 MAX_BODY = 256 * 1024  # bytes of a request that saves the roles
@@ -117,7 +117,7 @@ class _Request(BaseHTTPRequestHandler):
         elif address.path == "/api/status":
             self._answer(lambda: status.snapshot(self.server.repo))
         elif address.path == "/api/catalog":
-            self._answer(lambda: agents.discover_catalog(Repo(self.server.repo.root)))
+            self._answer(self._catalog)
         else:
             self._refuse(404, "not found")
 
@@ -132,6 +132,13 @@ class _Request(BaseHTTPRequestHandler):
 
     def _is_key(self, given):
         return hmac.compare_digest(given.encode("utf-8", "replace"), self.server.token.encode())
+
+    def _catalog(self):
+        # Imported here, not above: agents needs parts of veto merge, and veto.py loads this module
+        # before it knows which command is to run.
+        from vetolib import agents
+
+        return agents.discover_catalog(Repo(self.server.repo.root))
 
     def _answer(self, read):
         try:
