@@ -15,7 +15,6 @@ veto's commands.
 import hmac
 import json
 import secrets
-import signal
 import socket
 import sys
 import threading
@@ -48,9 +47,6 @@ def cmd_panel(repo, *, port: int = 0, open_browser: bool = True) -> int:
     except OSError as error:
         raise Attention("veto panel cannot listen on 127.0.0.1:%d: %s. Without --port it takes a free one."
                         % (port, error)) from None
-    # Ctrl-Break, which Windows also sends to stop a group of processes, ends it as Ctrl-C does.
-    if hasattr(signal, "SIGBREAK") and threading.current_thread() is threading.main_thread():
-        signal.signal(signal.SIGBREAK, signal.default_int_handler)
     with server:
         try:
             print("veto panel: %s" % server.url)

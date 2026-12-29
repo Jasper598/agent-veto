@@ -5,6 +5,7 @@ import atexit
 import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -19,6 +20,7 @@ from vetolib.repo import Attention
 from vetolib.state import replace_file
 
 WINDOWS = osutil.WINDOWS
+VETO = str(helpers.SKILL / "scripts" / "veto.py")
 WAIT = 60  # seconds after which a test gives up instead of hanging
 KEY = "DEEPSEEK_API_KEY"  # the settings below name it in small letters
 # Git's objects are read-only, which stops a plain rmtree on Windows.
@@ -47,6 +49,13 @@ OPENCODE = r'''
 import os
 leaked = any(name.upper() == "DEEPSEEK_API_KEY" for name in os.environ)
 print("test/leaked" if leaked else "test/clean")
+'''
+# A test command that writes its number into the file it is given, and does not end.
+SLEEPS = r'''
+import os, sys, time
+with open(sys.argv[1], "w") as file:
+    file.write("%d\n" % os.getpid())
+time.sleep(120)
 '''
 # A program that starts another one, which keeps its output open, and ends.
 STARTS_AND_ENDS = r'''
@@ -322,6 +331,73 @@ class Keys(Case):
             catalog = agents.discover_catalog(project.repo())
         [opencode] = [entry for entry in catalog["installed"] if entry["agent"] == "opencode"]
         self.assertEqual([model["id"] for model in opencode["models"]], ["test/clean"])
+
+
+class Output(Case):
+    """What veto says through a pipe, and what stops it (handbook 7, item 23)."""
+
+    def test_a_pipe_gets_utf_8(self):
+        project = self.project()
+        project.configure()
+        project.start_version()
+        done = subprocess.run([sys.executable, VETO, "merge", "登录"], cwd=project.root, capture_output=True,
+                              stdin=subprocess.DEVNULL)
+        self.assertIn("登录: sent back: no such branch", done.stdout.decode("utf-8"))
+        done = subprocess.run([sys.executable, VETO, "-C", "没有的文件夹", "status"], cwd=self.folder,
+                              capture_output=True, stdin=subprocess.DEVNULL)
+        self.assertIn("没有的文件夹", done.stderr.decode("utf-8"))
+
+    def test_a_reader_that_has_gone_gets_one_line_and_no_traceback(self):
+        project = self.project({"check.py": ""})
+        project.configure(test=['"%s" check.py' % sys.executable])
+        project.start_version()
+        project.work("login", {"login.py": "L = 1\n"})
+        read, write = os.pipe()
+        os.close(read)  # as after `| head`
+        try:
+            done = subprocess.run([sys.executable, VETO, "merge", "login"], cwd=project.root, stdout=write,
+                                  stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        finally:
+            os.close(write)
+        said = done.stderr.decode("utf-8")
+        self.assertEqual(done.returncode, 2, said)
+        self.assertIn("the output was cut off", said)
+        self.assertNotIn("Traceback", said)
+        self.assertNotIn("Exception ignored", said)
+
+    @unittest.skipUnless(WINDOWS, "Ctrl-Break is Windows's")
+    def test_ctrl_break_stops_a_merge_as_ctrl_c_does(self):
+        testing = self.folder / "testing"
+        project = self.project({"check.py": SLEEPS})
+        project.configure(test=['"%s" check.py "%s"' % (sys.executable, testing)])
+        project.start_version()
+        project.work("login", {"login.py": "L = 1\n"})
+        worktrees = project.git("worktree", "list")
+
+        def merge():
+            process = subprocess.Popen([sys.executable, VETO, "merge", "login"], cwd=project.root, encoding="utf-8",
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)  # to be stopped alone
+            self.addCleanup(process.kill)
+            return process
+
+        def stop(process):
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+            said = process.communicate(timeout=WAIT)[1]
+            self.assertEqual(process.returncode, 2, said)
+            self.assertIn("stopped before it was done", said)
+
+        with project.state().lock():  # first while it waits for another command, where only veto.py listens
+            waiting = merge()
+            self.assertIn("waiting for another veto command", waiting.stderr.readline())
+            stop(waiting)
+        running = merge()  # then while the tests run, which are stopped and cleared away
+        deadline = time.monotonic() + WAIT
+        while not (testing.exists() and testing.read_text().endswith("\n")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        stop(running)
+        self.assertFalse(alive(int(testing.read_text())))
+        self.assertEqual((project.git("worktree", "list"), project.state().checkout_paths()), (worktrees, []))
 
 
 class Veto(Case):
