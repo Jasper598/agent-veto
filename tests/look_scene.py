@@ -34,10 +34,10 @@ model = args[args.index("-m" if name == "codex" else "--model") + 1]
 draft = Path(args[args.index("-o") + 1]) if name == "codex" else None
 sys.stdin.reconfigure(encoding="utf-8")  # as veto writes it, on Windows too
 prompt = sys.stdin.read()
-kept = ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "XDG_DATA_HOME")
-with open(here / "calls.jsonl", "a") as log:
+with open(here / "calls.jsonl", "a", encoding="utf-8") as log:
+    # Of the environment only the names are noted, and the HOME it got: the values of others may be secrets.
     log.write(json.dumps({"cli": name, "model": model, "argv": args, "stdin": prompt, "cwd": os.getcwd(),
-                          "env": sorted(os.environ), "values": {k: os.environ.get(k) for k in kept},
+                          "env": sorted(os.environ), "home": os.environ.get("HOME"),
                           "head": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
                                                  text=True).stdout.strip(),
                           "files": sorted(os.listdir("."))}) + "\n")
@@ -45,7 +45,7 @@ with open(here / "calls.jsonl", "a") as log:
 
 def say(text, **more):
     if name == "codex":
-        draft.write_text(text)
+        draft.write_text(text, encoding="utf-8")
     else:
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text, **more}))
 
@@ -61,7 +61,7 @@ if model == "meets":
         time.sleep(0.02)
     model = "answers"
 if model == "hangs":
-    port = int((here / "pipe").read_text())
+    port = int((here / "pipe").read_text(encoding="utf-8"))
     line = socket.create_connection(("127.0.0.1", port))
     child = ("import socket, time; line = socket.create_connection(('127.0.0.1', %d)); "
              "line.sendall(b'child\\n'); line.recv(1); time.sleep(600)") % port
@@ -73,7 +73,7 @@ elif model == "answers":
     say("Advice from %s %s\n" % (name, model))
 elif model == "fails":
     if draft:
-        draft.write_text("half an ans")
+        draft.write_text("half an ans", encoding="utf-8")
     sys.exit("no credit left")
 elif model == "errors":
     say("Not logged in", is_error=True)
@@ -91,7 +91,7 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
 sys.stdout.reconfigure(encoding="utf-8")  # as Orca does, on Windows too
-orca = json.loads((here / "orca.json").read_text())
+orca = json.loads((here / "orca.json").read_text(encoding="utf-8"))
 if args[:2] == ["repo", "list"]:
     if "--json" not in args:
         for repo in orca["repos"]:
@@ -104,11 +104,11 @@ if args[:2] == ["repo", "list"]:
 if args[:2] != ["orchestration", "worker-start"]:
     sys.exit("unexpected: %s" % args)
 record = Path(orca["repos"][0]["path"]) / ".git/agent-veto/log.jsonl"
-with open(here / "orca-calls.jsonl", "a") as log:
+with open(here / "orca-calls.jsonl", "a", encoding="utf-8") as log:
     log.write(json.dumps({"argv": args, "cwd": os.getcwd(),
                           "spec": Path(args[args.index("--spec-file") + 1]).read_text(encoding="utf-8"),
                           "looks_on_record": record.read_text(encoding="utf-8").count('"kind": "look"')}) + "\n")
-number = len((here / "orca-calls.jsonl").read_text().splitlines())
+number = len((here / "orca-calls.jsonl").read_text(encoding="utf-8").splitlines())
 how = orca["starts"][number - 1] if number <= len(orca["starts"]) else "ok"
 if how == "refused":
     print(json.dumps({"id": "local", "ok": False,
@@ -150,7 +150,7 @@ class LookCase(helpers.TestCase):
         if repos is None:
             repos = [{"id": "repo-1", "path": str(project.root), "displayName": "my project"}]
         content = {"repos": repos, "starts": starts, "no_json": no_json}
-        (self.fakes / "orca.json").write_text(json.dumps(content))
+        (self.fakes / "orca.json").write_text(json.dumps(content), encoding="utf-8")
         os.environ["ORCA_AGENT_SESSION_ID"] = "session-1"
 
     # --- the project
@@ -199,7 +199,7 @@ class LookCase(helpers.TestCase):
 
     def calls(self, name="calls"):
         path = self.fakes / (name + ".jsonl")
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def orca_calls(self):
         return self.calls("orca-calls")

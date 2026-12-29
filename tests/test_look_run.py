@@ -30,7 +30,7 @@ class Here(LookCase):
         self.assertEqual(call["stdin"], self.task(project, "plan-1"))
         self.assertEqual(call["head"], project.rev())
         self.assertNotIn(".shared_agent", call["files"])  # no earlier advice to copy from
-        self.assertEqual(answer.read_text(), "Advice from codex answers\n")
+        self.assertEqual(answer.read_text(encoding="utf-8"), "Advice from codex answers\n")
         self.assertFalse(answer.with_name("plan-1.md.part").exists())
         self.assertIn("Answered: .shared_agent/looks/v1/plan-1.md", out)
         self.assertTrue(clone.parent.name.startswith("veto-look-"))
@@ -59,8 +59,9 @@ class Here(LookCase):
         for name in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "XDG_DATA_HOME",
                      "HOME", "PATH"):
             self.assertIn(name, call["env"])
-        self.assertEqual(call["values"]["HOME"], str(helpers.HOME))
-        self.assertEqual((self.looks_folder(project) / "plan-1.md").read_text(), "Advice from claude answers\n")
+        self.assertEqual(call["home"], str(helpers.HOME))
+        answer = (self.looks_folder(project) / "plan-1.md").read_text(encoding="utf-8")
+        self.assertEqual(answer, "Advice from claude answers\n")
         self.assertEqual(self.orca_calls(), [])
         self.assert_no_clone()
 
@@ -82,7 +83,8 @@ class Here(LookCase):
         self.look(project, "code", "v1", "--feature", "search=search", "--feature", "login=login")
         self.assertEqual(len(self.calls()), 2)
         for name in ("code-search-1", "code-login-1"):
-            self.assertEqual((self.looks_folder(project) / (name + ".md")).read_text(), "Advice from codex answers\n")
+            answer = (self.looks_folder(project) / (name + ".md")).read_text(encoding="utf-8")
+            self.assertEqual(answer, "Advice from codex answers\n")
         self.assert_no_clone()
 
     def test_no_answer_is_not_taken_for_one(self):
@@ -105,7 +107,7 @@ class Here(LookCase):
         self.assertIn("codex ended with 1: no credit left", out)
         self.assertIn("veto look plan v1 --next asks the next adviser", out)
         folder = self.looks_folder(project)
-        self.assertEqual((folder / "plan-1.md.part").read_text(), "half an ans")  # it does not count
+        self.assertEqual((folder / "plan-1.md.part").read_text(encoding="utf-8"), "half an ans")  # it does not count
         self.assertFalse((folder / "plan-1.md").exists())
         first = self.task(project, "plan-1")
         project.write(".shared_agent/plans/v1.md", "Something else.\n")
@@ -114,7 +116,7 @@ class Here(LookCase):
         self.assertEqual(self.task(project, "plan-2"), first)
         second = self.calls()[1]
         self.assertEqual((second["cli"], second["stdin"], second["head"]), ("claude", first, looked_at))
-        self.assertEqual((folder / "plan-2.md").read_text(), "Advice from claude answers\n")
+        self.assertEqual((folder / "plan-2.md").read_text(encoding="utf-8"), "Advice from claude answers\n")
         entry = self.record(project)[-1]
         self.assertEqual((entry["main"], entry["since"]), (looked_at, None))
         self.assertEqual([(p["agent"], p["model"], p["answer_file"]) for p in entry["parts"]],
@@ -136,7 +138,7 @@ class Here(LookCase):
         """A project whose adviser hangs with a child of its own, and the pipe that both hold open."""
         project = self.scene(advisers=("codex hangs",))
         pipe = Pipe(self)
-        (self.fakes / "pipe").write_text(str(pipe.port))
+        (self.fakes / "pipe").write_text(str(pipe.port), encoding="utf-8")
         return project, pipe
 
     def test_after_the_time_limit_the_advisers_and_their_clone_are_gone(self):
@@ -218,7 +220,7 @@ class InOrca(LookCase):
                          [("ctx_1", workspaces[0]), ("ctx_2", workspaces[1])])
 
         folder = self.looks_folder(project)
-        (folder / "code-search-1.md").write_text("Advice.\n")  # the one that started answers
+        (folder / "code-search-1.md").write_text("Advice.\n", encoding="utf-8")  # the one that started answers
         project.write(".shared_agent/plans/v1.md", "A different plan.\n")
         self.merge(project, "extra", {"extra.py": "E\n"})
         task = self.task(project, "code-login-1")

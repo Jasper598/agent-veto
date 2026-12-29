@@ -50,7 +50,7 @@ class Installing(helpers.TestCase):
         return project.root / ".git/info/exclude"
 
     def lines(self, project):
-        return self.exclude(project).read_text().splitlines()
+        return self.exclude(project).read_text(encoding="utf-8").splitlines()
 
     def round_trip(self, project, *more):
         """Install twice and uninstall: everything is as before."""
@@ -68,7 +68,7 @@ class Installing(helpers.TestCase):
         script_at = project.root / ".husky/_/reference-transaction"
         script_at.parent.mkdir(parents=True)
         script(script_at, "exit 0\n")
-        (project.root / ".husky/_/.gitignore").write_text("*\n")
+        (project.root / ".husky/_/.gitignore").write_text("*\n", encoding="utf-8")
         project.git("config", "core.hooksPath", ".husky/_")
         self.exclude(project).write_bytes(b"*.log")
         path = project.root / ".git/config"

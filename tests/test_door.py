@@ -50,10 +50,10 @@ class Door(helpers.TestCase):
             self.assertTrue(os.access(self.hook, os.X_OK))
 
     def test_somebody_elses_hook_is_left_alone(self):
-        self.hook.write_text("#!/bin/sh\necho mine\n")
+        self.hook.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
         with self.assertRaisesRegex(Attention, "reference-transaction is a hook that is not veto's"):
             self.check()
-        self.assertEqual(self.hook.read_text(), "#!/bin/sh\necho mine\n")
+        self.assertEqual(self.hook.read_text(encoding="utf-8"), "#!/bin/sh\necho mine\n")
 
     def test_a_hooks_folder_outside_the_repository_is_not_written(self):
         outside = self.folder / "shared hooks"
@@ -79,7 +79,7 @@ class Door(helpers.TestCase):
         self.project_.unguarded("add", "--", self.project_.write("githooks/reference-transaction", stale))
         with self.assertRaisesRegex(Attention, "version control"):
             self.check()
-        self.assertEqual((self.project_.root / "githooks/reference-transaction").read_text(), stale)
+        self.assertEqual((self.project_.root / "githooks/reference-transaction").read_text(encoding="utf-8"), stale)
 
     def test_a_relative_hooks_folder_is_filled_in_every_worktree(self):
         linked = self.project_.worktree("login")
@@ -214,7 +214,7 @@ class Probe(helpers.TestCase):
         self.assertEqual(project.rev(), main)
         hook = project.root / ".git/hooks/reference-transaction"
         for other in ("#!/bin/sh\nexit 0\n", '#!/bin/sh\n[ "$1" != prepared ] || { echo no >&2; exit 1; }\n'):
-            hook.write_text(other)
+            hook.write_text(other, encoding="utf-8")
             self.assertFalse(door.probe(repo), other)
         hook.unlink()
         self.assertFalse(door.probe(repo))

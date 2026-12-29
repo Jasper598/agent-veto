@@ -17,9 +17,9 @@ FLAKY_GIT = """
 import subprocess, sys
 
 if sys.argv[1:3] == ["worktree", "list"]:
-    with open(TRIES, "a") as tries:
+    with open(TRIES, "a", encoding="utf-8") as tries:
         tries.write("try\\n")
-    with open(TRIES) as tries:
+    with open(TRIES, encoding="utf-8") as tries:
         if len(tries.read().split()) <= FAILURES:
             print("fatal: failed to read commondir", file=sys.stderr)
             sys.exit(128)
@@ -71,7 +71,7 @@ class Finding(helpers.TestCase):
         path, tries = self.flaky_git(1)
         with mock.patch.dict(os.environ, {"PATH": path}):
             self.assertEqual(Repo(project.root).worktrees()[0].path, project.root)
-        self.assertEqual(len(tries.read_text().split()), 3)  # failed, again, and worktrees()
+        self.assertEqual(len(tries.read_text(encoding="utf-8").split()), 3)  # failed, again, and worktrees()
 
     def test_a_worktree_list_that_keeps_failing_is_reported(self):
         project = self.project()
@@ -79,7 +79,7 @@ class Finding(helpers.TestCase):
         with mock.patch.dict(os.environ, {"PATH": path}):
             with self.assertRaisesRegex(GitError, "failed to read commondir"):
                 Repo(project.root)
-        self.assertEqual(len(tries.read_text().split()), 6)
+        self.assertEqual(len(tries.read_text(encoding="utf-8").split()), 6)
 
     def test_replace_objects_are_ignored(self):
         project = self.project()
@@ -146,8 +146,8 @@ class MovingMain(helpers.TestCase):
         self.project_.write("a.txt", "my unsaved work\n")
         self.project_.repo().fast_forward(self.old, new)
         self.assertEqual(self.project_.rev(), new)
-        self.assertEqual((self.project_.root / "new.txt").read_text(), "new\n")
-        self.assertEqual((self.project_.root / "a.txt").read_text(), "my unsaved work\n")
+        self.assertEqual((self.project_.root / "new.txt").read_text(encoding="utf-8"), "new\n")
+        self.assertEqual((self.project_.root / "a.txt").read_text(encoding="utf-8"), "my unsaved work\n")
 
     def test_a_project_that_squashes_merges_by_default(self):
         new = self.approved({"new.txt": "new\n"})
@@ -173,7 +173,7 @@ class MovingMain(helpers.TestCase):
         repo = self.project_.repo()
         self.assertEqual(repo.home(), linked)
         repo.fast_forward(self.old, new)
-        self.assertEqual((linked / "new.txt").read_text(), "new\n")
+        self.assertEqual((linked / "new.txt").read_text(encoding="utf-8"), "new\n")
 
     def test_a_missing_checkout_of_main_is_not_moved_behind_its_back(self):
         new = self.approved({"new.txt": "new\n"})
@@ -191,7 +191,7 @@ class MovingMain(helpers.TestCase):
         target = self.project_.write(path, mine)
         with self.assertRaises(Attention) as caught:
             self.project_.repo().fast_forward(self.old, new)
-        self.assertEqual(target.read_text(), mine)
+        self.assertEqual(target.read_text(encoding="utf-8"), mine)
         self.assertEqual(self.project_.rev(), self.old)
         return str(caught.exception)
 
@@ -369,7 +369,7 @@ class Runner(helpers.TestCase):
 
     def refused(self, content, mode):
         git = self.folder / ("git.exe" if helpers.WINDOWS else "git")
-        git.write_text(content)
+        git.write_text(content, encoding="utf-8")
         git.chmod(mode)
         done = self.run_tests(Path(__file__).with_name("run.py"), "--git", str(self.folder), "test_config.py")
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
@@ -381,21 +381,48 @@ class Runner(helpers.TestCase):
         shutil.copy(Path(__file__).with_name("run.py"), runner)
         head = "import unittest\n\n\nclass Some(unittest.TestCase):\n"
         skipped = "    @unittest.skip('not here')\n    def test_skipped(self):\n        pass\n"
-        (self.folder / "test_some.py").write_text(head + "    def test_one(self):\n        pass\n\n" + skipped)
+        one = "    def test_one(self):\n        pass\n\n"
+        (self.folder / "test_some.py").write_text(head + one + skipped, encoding="utf-8")
         done = self.run_tests(runner)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("/ %s (os.name %s) / refs: " % (sys.platform, os.name), done.stdout.splitlines()[0])
         self.assertIn("ok   test_some (1 run, 1 skipped)\n1 tests run, 1 skipped, 0 file(s) failed\n", done.stdout)
 
-        (self.folder / "test_none.py").write_text("import unittest\n")  # a file without a test
+        (self.folder / "test_none.py").write_text("import unittest\n", encoding="utf-8")  # a file without a test
         done = self.run_tests(runner)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("FAIL test_none (0 run)", done.stdout)
 
-        (self.folder / "test_some.py").write_text(head + skipped)  # nothing but what is skipped
+        (self.folder / "test_some.py").write_text(head + skipped, encoding="utf-8")  # nothing but what is skipped
         done = self.run_tests(runner, "test_some.py")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("FAIL no test ran\n0 tests run, 1 skipped, 0 file(s) failed\n", done.stdout)
+
+    def test_a_test_that_skips_only_some_of_its_subtests_counts_as_run(self):
+        runner = self.folder / "run.py"
+        shutil.copy(Path(__file__).with_name("run.py"), runner)
+        parts = ("import unittest\n\n\nclass Parts(unittest.TestCase):\n    def test_parts(self):\n"
+                 "        for part in range(3):\n            with self.subTest(part=part):\n"
+                 "                if part:\n                    self.skipTest('not here')\n")
+        (self.folder / "test_parts.py").write_text(parts, encoding="utf-8")
+        done = self.run_tests(runner)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("ok   test_parts (1 run, 2 subtests skipped)\n"
+                      "1 tests run, 0 skipped, 2 subtests skipped, 0 file(s) failed\n", done.stdout)
+
+    def test_no_address_for_releases_from_the_shell_reaches_a_test(self):
+        runner = self.folder / "run.py"
+        shutil.copy(Path(__file__).with_name("run.py"), runner)
+        (self.folder / "test_url.py").write_text(
+            "import os, unittest\n\n\nclass Url(unittest.TestCase):\n    def test_url(self):\n"
+            "        self.assertEqual(os.environ['AGENT_VETO_RELEASES_URL'], ' ')\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, AGENT_VETO_RELEASES_URL="https://veto.invalid/veto.git"):
+            done = self.run_tests(runner)
+            code = "import os, helpers; print(repr(os.environ['AGENT_VETO_RELEASES_URL']))"  # one file on its own
+            alone = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).parent,
+                                   capture_output=True, encoding="utf-8", errors="replace")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(alone.stdout, "' '\n", alone.stderr)
 
     def test_a_git_that_cannot_be_run_stops_it(self):
         if helpers.WINDOWS:
@@ -426,7 +453,7 @@ class CommandLine(helpers.TestCase):
         self.skill = self.folder / "skill copy"
         shutil.copytree(helpers.SKILL, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("install", "merge", "allow", "look", "start", "release", "status"):
-            (self.skill / "scripts" / "vetolib" / (name + ".py")).write_text(FAKE_MODULE)
+            (self.skill / "scripts" / "vetolib" / (name + ".py")).write_text(FAKE_MODULE, encoding="utf-8")
 
     def test_exit_codes(self):
         # An error that nobody foresaw leaves the repository in safe mode: a new one for each.

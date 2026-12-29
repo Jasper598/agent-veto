@@ -111,7 +111,7 @@ class SafeMode(Gate):
     def in_safe_mode(self, content="{}"):
         project = self.new()
         self.approve(project, "A")
-        (project.root / ".git/agent-veto/safe-mode.json").write_text(content)
+        (project.root / ".git/agent-veto/safe-mode.json").write_text(content, encoding="utf-8")
         return project
 
     def assertRefusedAsSafeMode(self, project, *args):

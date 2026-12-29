@@ -42,7 +42,7 @@ class Templates(LookCase):
         self.assertEqual(filled, "bbbb|aaaa {nonce}|{plan}")
 
     def test_the_code_prompt_claims_no_test_run_of_its_own(self):
-        text = (helpers.SKILL / "prompts" / "code.md").read_text()
+        text = (helpers.SKILL / "prompts" / "code.md").read_text(encoding="utf-8")
         self.assertNotIn("tests pass", text)
         self.assertNotIn("have been run", text)
         self.assertIn("Do not run the full test suite.", text)

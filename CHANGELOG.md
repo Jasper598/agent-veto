@@ -19,6 +19,8 @@ Native Windows: one repository for Windows, macOS and Linux.
 ### Changed
 
 - The skill (`SKILL.md`) is shorter and says what differs on Windows.
+- Test commands and your own reviewer commands take no program from the project by way of `PATH`: on Windows,
+  write a script of the project as `.\gradlew`, not `gradlew`.
 
 ## [0.4.0] - 2026-12-29
 

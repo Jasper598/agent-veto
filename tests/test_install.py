@@ -185,7 +185,7 @@ class Found(Installing):
                 root = self.folder / str(number)
                 root.mkdir()
                 for name, text in files.items():
-                    (root / name).write_text(text)
+                    (root / name).write_text(text, encoding="utf-8")
                 self.assertEqual(install._detect_tests(root), expected)
 
     def test_a_project_that_needs_installing_first_gets_that_as_setup(self):
@@ -276,7 +276,7 @@ class TemporaryFiles(Installing):
             theirs = [project.root / ".veto-tmp-in-a-folder-veto-does-not-write",
                       project.root / ".husky/_/.veto-notes", project.root / ".shared_agent/plan.veto-tmp"]
             for path in ours + theirs:
-                path.write_text("half")
+                path.write_text("half", encoding="utf-8")
             command(project)
             self.assertEqual([path for path in ours if path.exists()], [])
             self.assertEqual([path for path in theirs if not path.exists()], [])

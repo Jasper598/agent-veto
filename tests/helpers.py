@@ -2,8 +2,7 @@
 
 Import this first. It replaces HOME and TMPDIR (on Windows USERPROFILE, TEMP and TMP too) and drops
 every GIT_* variable except GIT_DEFAULT_REF_FORMAT, so nothing of this computer's Git settings
-reaches a test. It also sets AGENT_VETO_RELEASES_URL to a blank, if it is not set, so that no test
-goes online.
+reaches a test. It also sets AGENT_VETO_RELEASES_URL to a blank, so that no test goes online.
 
 The tests run on Linux, macOS and native Windows; what differs between them is named here.
 """
@@ -41,7 +40,7 @@ atexit.register(remove_tree, WORLD)
 HOME, TMP = WORLD / "home", WORLD / "tmp"
 HOME.mkdir()
 TMP.mkdir()
-(HOME / ".gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n")
+(HOME / ".gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n", encoding="utf-8")
 for _name in list(os.environ):
     if _name.startswith("GIT_") and _name != "GIT_DEFAULT_REF_FORMAT":
         del os.environ[_name]
@@ -49,9 +48,9 @@ os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), TMPDIR=
                   GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
 if WINDOWS:  # what Windows and programs other than Git ask for the home and the temporary folder
     os.environ.update(USERPROFILE=str(HOME), TEMP=str(TMP), TMP=str(TMP))
-# Nowhere to look for updates. A blank, not nothing: Windows hands no empty variable on.
-if not os.environ.get("AGENT_VETO_RELEASES_URL", "").strip():
-    os.environ["AGENT_VETO_RELEASES_URL"] = " "
+# Nowhere to look for updates, whatever the shell of whoever runs the tests says: a test that looks for them sets an
+# address of its own. A blank, not nothing: Windows hands no empty variable on.
+os.environ["AGENT_VETO_RELEASES_URL"] = " "
 tempfile.tempdir = None  # read TMPDIR again
 
 # Put together here so that this repository never holds anything that looks like a key.

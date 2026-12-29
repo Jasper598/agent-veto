@@ -28,7 +28,7 @@ here = Path(__file__).resolve().parent
 with open(here / "asked", "a", encoding="utf-8") as asked:
     asked.write(" ".join(sys.argv[1:]) + "\n")
 sys.stdout.buffer.write((here / "reply").read_bytes())
-sys.exit(int((here / "code").read_text()))
+sys.exit(int((here / "code").read_text(encoding="utf-8")))
 '''
 
 
@@ -111,7 +111,7 @@ class FakeOrca:
 
     def reply(self, reply, code=0):
         (self.folder / "reply").write_text(reply if isinstance(reply, str) else json.dumps(reply), encoding="utf-8")
-        (self.folder / "code").write_text(str(code))
+        (self.folder / "code").write_text(str(code), encoding="utf-8")
 
     def events(self, *events):
         self.reply({"ok": True, "result": {"item": {}, "events": list(events)}})

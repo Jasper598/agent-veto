@@ -33,7 +33,7 @@ class OwnWork(Allowing):
         out = self.allow(project, "--said", "go")
         self.assertEqual((self.in_main(project, "a.txt"), self.in_main(project, "b.txt")), ("staged", "b"))
         self.assertEqual(self.edited(project), ["a.txt", "b.txt"])
-        self.assertEqual((project.root / "a.txt").read_text(), "staged\nand more since\n")
+        self.assertEqual((project.root / "a.txt").read_text(encoding="utf-8"), "staged\nand more since\n")
         self.assertIn("Still not committed, and not let in:\n  a.txt\n  b.txt", out)
 
     def test_every_edited_file_goes_in_and_new_files_are_only_named(self):
@@ -207,7 +207,7 @@ class Branch(Allowing):
         self.assertIn("without a test run", out)
         self.assertIn("add login (login)", out)
         self.assertEqual(self.subject(project), "add login (login)")
-        self.assertEqual((project.root / "login.py").read_text(), "2\n")
+        self.assertEqual((project.root / "login.py").read_text(encoding="utf-8"), "2\n")
         self.assertEqual([e["branch"] for e in project.state().waiting()], ["other"])
         [entry] = self.came_in(project)
         self.assertEqual((entry["branches"], entry["tested"], entry["owner"]), (["login"], False, "take login"))
@@ -287,7 +287,8 @@ class Branch(Allowing):
         out = self.allow(project, "login", "--said", "go", code=2)
         self.assertIn("settings.local", out)
         self.assertIn("main was not moved", out)
-        self.assertEqual(((project.root / "settings.local").read_text(), project.rev()), ("MY OWN\n", before))
+        self.assertEqual(((project.root / "settings.local").read_text(encoding="utf-8"), project.rev()),
+                         ("MY OWN\n", before))
         self.assertEqual(self.came_in(project), [])
 
     def test_unsaved_work_in_the_same_file_is_not_overwritten(self):
@@ -296,7 +297,7 @@ class Branch(Allowing):
         project.write("a.txt", "unsaved\n")
         out = self.allow(project, "login", "--said", "go", code=2)
         self.assertIn("a.txt", out)
-        self.assertEqual((project.root / "a.txt").read_text(), "unsaved\n")
+        self.assertEqual((project.root / "a.txt").read_text(encoding="utf-8"), "unsaved\n")
 
     def test_a_key_in_the_branch_is_named_but_let_in(self):
         project = self.scene()

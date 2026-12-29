@@ -233,19 +233,19 @@ class Polling(PanelCase):
             return found
 
         settings = project.root / ".shared_agent/config.toml"
-        usable = settings.read_text()
-        settings.write_text("test = [")
+        usable = settings.read_text(encoding="utf-8")
+        settings.write_text("test = [", encoding="utf-8")
         found = told()
         self.assertIsNone(found["config"])
         self.assertIn(".shared_agent/config.toml cannot be read", found["config_error"])
-        settings.write_text(usable)
+        settings.write_text(usable, encoding="utf-8")
 
         hook = project.root / ".git/hooks/reference-transaction"
         script(hook, "exit 0\n")
         found = told()
         self.assertEqual((found["door"]["ok"], found["door"]["state"]), (False, "foreign"))
         self.assertIn(str(hook), found["door"]["detail"])
-        self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 0\n")  # the panel writes no hook
+        self.assertEqual(hook.read_text(encoding="utf-8"), "#!/bin/sh\nexit 0\n")  # the panel writes no hook
         hook.unlink()
         self.assertEqual(told()["door"]["state"], "missing")
         self.assertFalse(hook.exists())

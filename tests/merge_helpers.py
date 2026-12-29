@@ -222,7 +222,7 @@ class ShopCase(helpers.TestCase):
 
     def runs(self):
         """How many full test runs there were."""
-        return len(self.tested.read_text().split()) if self.tested.exists() else 0
+        return len(self.tested.read_text(encoding="utf-8").split()) if self.tested.exists() else 0
 
     def merge(self, project, *names, code=0):
         done = project.veto("merge", *names)

@@ -88,7 +88,7 @@ class Times(helpers.TestCase):
             file.write(b'{"kind": "old", "at": "2999-01-01T00:00:00.000000Z"}\n'
                        b'{"kind": "old", "at": "2998-01-01T00:00:00.000000Z"}\n[1]\n{"kind": "old"}\n')
         (state.dir / "queue").mkdir()
-        (state.dir / "queue" / "damaged").write_text("{half")
+        (state.dir / "queue" / "damaged").write_text("{half", encoding="utf-8")
         with mock.patch.object(state_module, "_latest", ""):
             self.assertEqual(state.append("new")["at"], "2999-01-01T00:00:00.000001Z")
 
@@ -141,7 +141,7 @@ class Record(helpers.TestCase):
         state = project.state()
         state.approve("a" * 40, "b" * 40, branches=["login"], tested=True)
         path = project.root / ".git/agent-veto/approvals" / ("a" * 40 + "-" + "b" * 40 + ".json")
-        content = json.loads(path.read_text())
+        content = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(content, state.approval("a" * 40, "b" * 40))
         self.assertEqual((content["base"], content["commit"], content["branches"], content["tested"]),
                          ("a" * 40, "b" * 40, ["login"], True))
@@ -157,7 +157,7 @@ class Files(helpers.TestCase):
             ".veto-tmp-notes", ".veto-tmp-", ".veto-tmp-0123456789abcde", ".veto-tmp-0123456789abcdef0",
             ".veto-tmp-FEDCBA9876543210", ".veto-tmp-0123456789abcdef.md", "a.veto-tmp-0123456789abcdef")]
         for path in [ours, *theirs]:
-            path.write_text("x")
+            path.write_text("x", encoding="utf-8")
         remove_temporary_files([self.folder, self.folder / "absent"])
         self.assertEqual(sorted(self.folder.iterdir()), sorted(theirs))
 
@@ -245,7 +245,7 @@ class Checkouts(helpers.TestCase):
     def test_made_in_the_temporary_folder_and_removed(self):
         with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
             self.assertEqual(path.parent, Path(tempfile.gettempdir()).resolve())
-            self.assertEqual((path / "readme.txt").read_text(), "base\n")
+            self.assertEqual((path / "readme.txt").read_text(encoding="utf-8"), "base\n")
             self.assertEqual(self.state.checkout_paths(), [path])
             self.assertEqual(self.registered(), [path.name])
         self.assertFalse(path.exists())
@@ -258,14 +258,14 @@ class Checkouts(helpers.TestCase):
                           'cat "%s"/agent-veto/checkouts/merge-* > "%s"; cat' % (self.project_.root / ".git", seen))
         self.project_.write(".git/info/attributes", "readme.txt filter=peek\n")
         with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
-            self.assertEqual(json.loads(seen.read_text()), {"path": str(path)})
+            self.assertEqual(json.loads(seen.read_text(encoding="utf-8")), {"path": str(path)})
 
     def test_the_projects_hooks_do_not_run_in_it(self):
         ran = self.folder / "ran"
         for name in ("post-checkout", "post-index-change"):
             self.project_.write(".git/hooks/" + name, '#!/bin/sh\ntouch "%s"\nexit 1\n' % ran.as_posix()).chmod(0o755)
         with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
-            self.assertEqual((path / "readme.txt").read_text(), "base\n")
+            self.assertEqual((path / "readme.txt").read_text(encoding="utf-8"), "base\n")
         self.assertFalse(ran.exists())
 
     def test_ctrl_c_right_after_it_is_written_down_leaves_no_note(self):
@@ -287,7 +287,7 @@ class Checkouts(helpers.TestCase):
                 pass
         with self.assertRaises(KeyError):
             with self.state.temporary_checkout(self.project_.rev(), "merge") as path:
-                (path / "made by a test").write_text("x")
+                (path / "made by a test").write_text("x", encoding="utf-8")
                 raise KeyError
         self.assertEqual((self.notes(), self.registered(), path.exists()), ([], [], False))
 
@@ -345,7 +345,7 @@ class Checkouts(helpers.TestCase):
     def test_a_cut_between_writing_down_and_making(self):
         note = self.state.dir / "checkouts" / "merge-dead"
         note.parent.mkdir(parents=True)
-        note.write_text(json.dumps({"path": str(helpers.TMP / "veto-dead")}))
+        note.write_text(json.dumps({"path": str(helpers.TMP / "veto-dead")}), encoding="utf-8")
         self.state.sweep()
         self.assertEqual(self.notes(), [])
 
@@ -363,7 +363,7 @@ class Checkouts(helpers.TestCase):
         (self.folder / "unplugged").rename(away)
         for path in (alike, away):
             self.assertEqual(self.project_.git("status", "--porcelain", cwd=path).replace("?? draft.txt", ""), "")
-        self.assertEqual((alike / "draft.txt").read_text(), "not saved yet")
+        self.assertEqual((alike / "draft.txt").read_text(encoding="utf-8"), "not saved yet")
 
 
 class Lock(helpers.TestCase):
@@ -375,7 +375,7 @@ class Lock(helpers.TestCase):
         self.assertEqual(holder.stdout.readline(), "True\n")
         note = state.dir / "checkouts" / "merge-left"
         note.parent.mkdir(exist_ok=True)
-        note.write_text(json.dumps({"path": str(helpers.TMP / "veto-left")}))
+        note.write_text(json.dumps({"path": str(helpers.TMP / "veto-left")}), encoding="utf-8")
         with state.lock(wait=False) as held:
             self.assertFalse(held)
         self.assertTrue(note.exists(), "swept without holding the lock")

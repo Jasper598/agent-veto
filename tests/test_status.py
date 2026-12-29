@@ -385,10 +385,10 @@ class TheSettings(Status):
         project = self.shop()
         project.state().hand_in("x", project.work("x", good("x")))
         config = project.root / ".shared_agent/config.toml"
-        good_text = config.read_text()
+        good_text = config.read_text(encoding="utf-8")
         for text, said in ((good_text.replace('base = "main"', 'base = "other"'), 'base is "other"'),
                            ("test = [", "cannot be read")):
-            config.write_text(text)
+            config.write_text(text, encoding="utf-8")
             out = self.status(project, code=2)
             for part in ("door: locked", "settings: ", said, "waiting to go in (1)", "config.toml"):
                 self.assertIn(part, out)
@@ -466,9 +466,9 @@ class TheDoor(Status):
         self.moved_back(project, out)
         self.assertEqual(project.rev(), was)
         self.assertEqual(project.rev("outside-the-door-" + outside[:12]), outside)
-        self.assertEqual((project.root / "price.py").read_text(), "MINE\n")
+        self.assertEqual((project.root / "price.py").read_text(encoding="utf-8"), "MINE\n")
         self.assertEqual(project.git("diff", "--cached", "--name-only"), "mine.txt")
-        self.assertEqual((project.root / "old.txt").read_text(), "old\n")
+        self.assertEqual((project.root / "old.txt").read_text(encoding="utf-8"), "old\n")
         self.assertFalse((project.root / "new.txt").exists())
 
     def test_nothing_moves_when_a_command_of_the_chain_cannot_do_its_part(self):
@@ -483,7 +483,8 @@ class TheDoor(Status):
         project.git("branch", "-D", name)
         project.write("new.txt", "the owner's\n")  # in the way of taking the files back
         self.assertNotEqual(self.run_as_printed(chain).returncode, 0)
-        self.assertEqual((project.rev(), (project.root / "new.txt").read_text()), (outside, "the owner's\n"))
+        self.assertEqual((project.rev(), (project.root / "new.txt").read_text(encoding="utf-8")),
+                         (outside, "the owner's\n"))
         # Tried again after that was seen to: the branch that now exists is not made a second time.
         project.git("checkout", "--quiet", "--", "new.txt")
         self.moved_back(project, self.status(project, code=2))
@@ -496,7 +497,7 @@ class TheDoor(Status):
         chain = self.commands(self.status(project, code=2))
         later = self.outside(project, {"later.txt": "later\n"})
         self.assertNotEqual(self.run_as_printed(chain).returncode, 0)
-        self.assertEqual((project.rev(), (project.root / "later.txt").read_text()), (later, "later\n"))
+        self.assertEqual((project.rev(), (project.root / "later.txt").read_text(encoding="utf-8")), (later, "later\n"))
 
         project.git("reset", "--quiet", "--hard", "main")
         chain = self.commands(self.status(project, code=2))
@@ -505,8 +506,8 @@ class TheDoor(Status):
         done = self.run_as_printed(chain)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual((project.rev(), project.rev("other")), (was, other))
-        self.assertEqual(((project.root / "theirs.txt").read_text(), project.git("status", "--porcelain")),
-                         ("kept\n", ""))
+        theirs = (project.root / "theirs.txt").read_text(encoding="utf-8")
+        self.assertEqual((theirs, project.git("status", "--porcelain")), ("kept\n", ""))
 
     def test_private_files_that_moving_back_would_write_over_are_named_first(self):
         project = self.shop(files={"private.local": "shared\n", "folder/kept.local": "shared\n"})
@@ -544,7 +545,7 @@ class TheDoor(Status):
         self.assertIn(command, out)
         self.assertEqual(self.run_as_printed(command).returncode, 0)
         self.assertFalse((project.root / "banner.txt").exists())
-        self.assertEqual((project.root / "price.py").read_text(), "MINE\n")
+        self.assertEqual((project.root / "price.py").read_text(encoding="utf-8"), "MINE\n")
         self.assertNotIn("holds the files of", self.status(project))
 
     def test_every_other_change_from_outside_can_be_undone_too(self):
@@ -577,7 +578,7 @@ class TheDoor(Status):
         for text in ("door: the door is not locked", str(hook), "veto init --yes", "waiting to go in (1)",
                      "Lock the door before anything else"):
             self.assertIn(text, out)
-        self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertEqual(hook.read_text(encoding="utf-8"), "#!/bin/sh\nexit 0\n")
         hook.unlink()
         project.git("config", "core.hooksPath", "/dev/null")
         self.assertIn("door: the door is not locked", self.status(project, code=2))
