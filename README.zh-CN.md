@@ -70,7 +70,7 @@ Antigravity 是 $HOME/.gemini/config/skills/agent-veto），
 
 ## 可视化看板：`veto panel`
 
-对你的 AI 说一句 **“打开 agent-veto 看板”**，或者在下载的本仓库里运行 `python3 skills/agent-veto/scripts/veto.py -C <你的项目> panel`（[Windows 上](#windows-上怎么用)把 `python3` 换成 `python`）。浏览器里会打开一个页面，只由你自己的电脑提供（`127.0.0.1`），不用装任何东西。
+对你的 AI 说一句 **“打开 agent-veto 看板”**，或者在下载的本仓库里运行：macOS 和 Linux 上用 `python3 skills/agent-veto/scripts/veto.py -C "/path/to/your project" panel`，[Windows 上](#windows-上怎么用)用 `python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel`。浏览器里会打开一个页面，只由你自己的电脑提供（`127.0.0.1`），不用装任何东西。
 
 - **一眼看清现状：** 主分支锁好没有、哪个版本开着、谁在排队、哪些分支被退回（连测试输出的末尾一起）、下一步做什么。安全模式或设置文件写坏了也照样打开，并告诉你哪里出了问题。
 - **点几下换 AI：** 挑选、调顺序或手填谁写代码、谁提意见。它列出你电脑上装好的工具，还备有 DeepSeek、智谱 GLM、千问、Kimi、OpenRouter 和本机 Ollama 的现成模板，并标明对应的密钥设没设好（从不显示密钥本身）。保存时只改写代码的、提意见的和意见语言：测试命令和门锁的其他设置原样保留（文件里的注释不保留）。下一个写代码任务就按新选择派。
@@ -127,7 +127,7 @@ api_base = "https://open.bigmodel.cn/api/paas/v4"
 api_key_env = "ZHIPUAI_API_KEY"
 ```
 
-**你自己的命令行，** 本机模型（Ollama）当备用。把 `my-agent` 换成你自己的命令。提意见的命令在项目的临时副本里、用你的权限运行：从标准输入读问题，把回答打印出来（或写进 `$VETO_OUTPUT_FILE` 指的文件，[Windows 上](#windows-上怎么用)写作 `%VETO_OUTPUT_FILE%`）。写代码的命令由负责人 AI 在写代码的工作区里运行，任务从标准输入给它。用命令或接口提意见的，在 Orca 里也由你的电脑直接问。
+**你自己的命令行，** 本机模型（Ollama）当备用。把 `my-agent` 换成你自己的命令。提意见的命令在项目的临时副本里、用你的权限运行：从标准输入读问题，把回答打印出来（或写进 `$VETO_OUTPUT_FILE` 指的文件，[Windows 上](#windows-上怎么用)写作 `%VETO_OUTPUT_FILE%`）。问题是 UTF-8 编码，回答也要用 UTF-8。写代码的命令由负责人 AI 在写代码的工作区里运行，任务从标准输入给它。用命令或接口提意见的，在 Orca 里也由你的电脑直接问。
 
 ```toml
 [[writers]]
@@ -185,6 +185,7 @@ effort = "high"
 - **Python 的命令是 `python`**（或 `py`）。`python3` 常常没有，或者只是 Microsoft Store 的占位程序，跑不了任何 Python。
 - **路径用双引号括起来。** PowerShell、CMD 和 macOS、Linux 的终端都认。
 - **`setup`、`test` 和你写的 `command` 由 `cmd.exe` 运行。** 变量写成 `%VETO_PROMPT_FILE%` 并加引号，因为路径里可能有空格。项目里的 PowerShell 脚本这样调用：`command = "powershell -NoProfile -File review.ps1"`，脚本里的变量是 `$env:VETO_PROMPT_FILE`；Windows 不让运行脚本时加 `-ExecutionPolicy Bypass`。
+- **提意见的命令要用 UTF-8 回答**，否则中文会变成乱码。Python 脚本用 `python -X utf8 review.py` 运行；PowerShell 脚本用 `Get-Content -Raw -Encoding UTF8 -LiteralPath $env:VETO_PROMPT_FILE` 读问题，用 `[IO.File]::WriteAllText($env:VETO_OUTPUT_FILE, $answer, [Text.UTF8Encoding]::new($false))` 写回答。
 - **从 WSL 或 Linux 搬过来的项目**保留原来的设置：`.shared_agent/config.toml` 的 `setup` 或 `test` 里写着 `python3` 的，改成 `python`。
 
 **提意见接口的 API 密钥：** PowerShell 里用 `$env:DEEPSEEK_API_KEY = "..."`，CMD 里用 `set "DEEPSEEK_API_KEY=..."`，只在当前窗口有效。`setx DEEPSEEK_API_KEY "..."` 对以后新开的窗口一直有效：新开一个终端，并重启你的 AI 工具或 Orca。
@@ -196,36 +197,41 @@ effort = "high"
 git clone https://github.com/Jasper598/agent-veto.git "$env:USERPROFILE\agent-veto"
 ```
 
-想让你的 AI 当负责人，就把技能复制到它的技能目录里。下面是 Claude Code 的；Codex 用 `.agents\skills`，Antigravity 用 `.gemini\config\skills`，OpenCode 用 `.config\opencode\skills`。
+想让你的 AI 当负责人，就把技能复制到它的技能目录里，veto 也从这份副本运行。下面两段用的是 Claude Code 的 `.claude\skills`；用别的工具时，两段都换成它的目录：Codex 是 `.agents\skills`，Antigravity 是 `.gemini\config\skills`，OpenCode 是 `.config\opencode\skills`。复制那段最后必须打印 `True`。
 
 <!-- windows: copy -->
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
-Copy-Item -Recurse -Force "$env:USERPROFILE\agent-veto\skills\agent-veto" "$env:USERPROFILE\.claude\skills"
+Copy-Item -LiteralPath "$env:USERPROFILE\agent-veto\skills\agent-veto" -Destination "$env:USERPROFILE\.claude\skills" -Recurse -Force -ErrorAction Stop
+Test-Path -LiteralPath "$env:USERPROFILE\.claude\skills\agent-veto\scripts\veto.py"
 ```
 
 设置短名字 `veto`（想长期用，就把那一行写进 PowerShell 的 `$PROFILE`）：
 
 <!-- windows: helper -->
 ```powershell
-function veto { python "$env:USERPROFILE\agent-veto\skills\agent-veto\scripts\veto.py" @args }
+function veto { python "$env:USERPROFILE\.claude\skills\agent-veto\scripts\veto.py" @args }
 python --version
 git --version
 ```
 
 以后更新 veto：`git -C "$env:USERPROFILE\agent-veto" pull`，再复制一次技能，然后在每个项目里运行 `veto init --yes`。
 
-然后用 `cd` 进到你的项目文件夹，看清 `veto init` 打算怎么做，再锁 `main` 并试一下锁。这个提交必须被拒绝，提示以 `agent-veto:` 开头。
+然后用 `cd` 进到你的项目文件夹，贴下面这一段：它先列出 `veto init` 打算怎么做，再锁 `main`，最后用一个空提交试锁（想先看清再动手，就先单独运行第一行）。只有安装成功、并且你正在被锁的分支上，才会尝试这个提交；它不会带上你暂存的文件（`git commit --only`），并且必须被拒绝，提示以 `agent-veto:` 开头。
 
 <!-- windows: lock -->
 ```powershell
 veto init
-veto init --yes
-git commit --allow-empty -m "try the lock"
+if ($LASTEXITCODE -eq 0) { veto init --yes }
+if ($LASTEXITCODE -eq 0 -and (git branch --show-current) -eq (git config agent-veto.base)) {
+    git commit --allow-empty --only -m "direct"
+}
 veto status
 ```
 
-打开看板：在那个文件夹里运行 `veto panel`；没设短名字时，在下载的本仓库里运行 `python skills/agent-veto/scripts/veto.py -C "<你的项目>" panel`。`Ctrl+C` 关闭。
+看一下打印出来的 `test commands:` 那一行。veto 认得出 npm、pnpm、Yarn、Bun 项目、pytest、Cargo、Go 和 `make test` 的测试。那里写着 `none` 或漏了你的测试时，改 `.shared_agent\config.toml` 里的 `test` 那一行，例如改成 `test = ["python -m unittest discover -s tests"]`；没有测试命令，改动不经测试就进门。再确认它真的在测：建一个临时工作树（`git worktree add --detach ..\veto-check`），在里面故意改坏一处，运行这条命令，看它报错，然后删掉工作树（`git worktree remove --force ..\veto-check`）。
+
+打开看板：在项目文件夹里运行 `veto panel`；没设短名字时，在下载的本仓库里运行 `python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel`。`Ctrl+C` 关闭。
 
 ## 自己放行、安全模式与卸载
 
@@ -233,24 +239,24 @@ veto status
 
 ### 放行你自己的改动
 
-门对你也是锁着的。你说一声，自己的改动就能进门。**下面三条，只挑符合你情况的那一条**：
+门对你也是锁着的。你说一声，自己的改动就能进门。**下面三条，只挑符合你情况的那一条**。你的话用单引号 `'...'` 括起来：用双引号时，PowerShell 和 macOS、Linux 的终端会把 `$200` 当成变量，金额就丢了。话里有撇号（`'`）时改用双引号。在 Windows PowerShell 里，话里面的 `"` 也会丢；CMD 只认双引号。
 
 主分支检出里还没提交的改动：
 
 ```bash
-veto allow --said "把我改的放进去"
+veto allow --said '把我改的放进去'
 ```
 
 一个分支，不测就放进门：
 
 ```bash
-veto allow subtract --said "subtract 分支不测也放进去"
+veto allow subtract --said 'subtract 分支不测也放进去'
 ```
 
 没走门就出现在主分支上的提交：
 
 ```bash
-veto allow --outside --said "主分支上那几个提交是我的，留下"
+veto allow --outside --said '主分支上那几个提交是我的，留下'
 ```
 
 放还没提交的改动时：`git add` 过的就只放这些；什么都没 `add`，就放所有改过和删掉的已跟踪文件。新文件只列出来，要进的先自己 `git add`。
@@ -274,7 +280,7 @@ veto allow --outside --said "主分支上那几个提交是我的，留下"
 有新版本就先更新。然后只在主人发话后退出：
 
 ```bash
-veto init --yes --said "我看过出了什么事了，继续"
+veto init --yes --said '我看过出了什么事了，继续'
 veto status
 ```
 
@@ -316,7 +322,7 @@ PowerShell 里，在项目的主文件夹中运行：
 
 <!-- windows: keep -->
 ```powershell
-Add-Content .git\info\exclude "`n.shared_agent/"
+Add-Content -LiteralPath "$PWD\.git\info\exclude" -Value "`n.shared_agent/"
 git status
 ```
 
@@ -372,7 +378,7 @@ OpenCode（上面 Claude Code 和 Codex 的目录它也会读）：
 mkdir -p ~/.config/opencode/skills && cp -R ~/agent-veto/skills/agent-veto ~/.config/opencode/skills/
 ```
 
-这个工具的完整用法是 `python3 <技能目录>/agent-veto/scripts/veto.py -C <仓库> <命令>`。下面统一用一个短名字。把这段贴进终端（想长期用，就写进 `~/.bashrc` 或 `~/.zshrc`）。如果技能已经是你的 AI 装的，就指向那个技能目录里的 `veto.py`。
+这个工具的完整用法是 `python3 "<技能目录>/agent-veto/scripts/veto.py" -C "<仓库>" <命令>`。下面统一用一个短名字。把这段贴进终端（想长期用，就写进 `~/.bashrc` 或 `~/.zshrc`）。如果技能已经是你的 AI 装的，就指向那个技能目录里的 `veto.py`。
 
 <!-- walkthrough: helper -->
 ```bash
@@ -383,7 +389,7 @@ git --version
 
 以后更新 veto：`git -C ~/agent-veto pull`，再复制一次技能，然后在每个项目里运行 `veto init --yes`。
 
-不带 `-C` 时，veto 处理你当前所在的仓库。在别处就指明仓库：`veto -C ~/demo status`。
+不带 `-C` 时，veto 处理你当前所在的仓库。在别处就指明仓库：`veto -C "$HOME/demo" status`。
 
 ### 1. 建一个带首次提交的项目
 
@@ -668,7 +674,7 @@ veto release v0.2.0 --item 13
 | `veto uninstall` | 列出要删什么 |
 | `veto uninstall --yes` | 卸载 |
 
-`-C <仓库>` 写在命令名前面。选项必须写全：`--y` 不算 `--yes`。
+`-C "<仓库>"` 写在命令名前面。选项必须写全：`--y` 不算 `--yes`。
 
 | 退出码 | 意思 |
 |--------|------|
