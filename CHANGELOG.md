@@ -1,0 +1,68 @@
+# Changelog
+
+The notable changes to agent-veto, in the style of
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version is a Git tag `vX.Y.Z`.
+
+## [0.3.0] - 2026-12-29
+
+Ready for others to use.
+
+### Added
+
+- README in English and Simplified Chinese: requirements and installation, a walkthrough from an empty
+  folder to a released version (in a plain terminal or inside Orca, with only a Claude or only a Codex
+  subscription), the owner's overrides, safe mode, uninstalling and the known limitations.
+- This changelog.
+- The tests run on Linux and macOS with GitHub Actions.
+- `AGENT_VETO_RELEASES_URL` replaces the address that safe mode asks about newer versions; set to an
+  empty string, it switches the check off.
+
+### Changed
+
+- Safe mode now looks for newer versions in the public repository,
+  `https://github.com/Jasper598/agent-veto.git`.
+
+## [0.2.0] - 2026-12-29
+
+A second opinion, and releases by version.
+
+### Added
+
+- `veto look plan` and `veto look code`: a fresh AI looks at a version's plan or code with one command,
+  and its answer is kept word for word. With `--feature`, each feature gets an adviser of its own;
+  `--next` asks the next adviser about what was not answered. Inside Orca every adviser gets a workspace
+  in the sidebar.
+- `veto start` opens a version on the owner's word.
+- `veto release` shows the owner what a version holds, and tags it only on their answer to that list.
+
+### Changed
+
+- `veto merge` takes nothing in while no version is open.
+- `veto status` says where the version stands, what to do next and which adviser workspaces to remove.
+- The skill (`SKILL.md`) uses the new commands, in fewer lines.
+
+### Fixed
+
+- veto's recorded times no longer go back when the computer's clock is set back.
+
+## [0.1.0] - 2026-12-23
+
+The locked main branch, and tests in batches.
+
+### Added
+
+- A Git `reference-transaction` hook that lets the main branch move only to commits veto approved.
+- `veto merge`: finished branches are tested as one batch; those that pass get in, and the others are sent
+  back with the reason. A branch that adds passwords or keys is refused.
+- `veto allow`: the owner lets in their own work, or claims commits made outside, and their words are kept
+  on record.
+- `veto status`: how things stand and what to do next, for any new chat.
+- `veto init` and `veto uninstall`, which list what they would change before they do it.
+- Recovery after a power cut or an interrupted run: running the same command again puts things right.
+- Safe mode: on a fault of its own, veto shuts the door, tells the owner and looks for updates; only the
+  owner's word opens it again.
+- The agent skill that the lead AI follows (`skills/agent-veto/SKILL.md`).
+
+[0.3.0]: https://github.com/Jasper598/agent-veto/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/Jasper598/agent-veto/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Jasper598/agent-veto/releases/tag/v0.1.0
