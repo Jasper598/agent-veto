@@ -171,7 +171,7 @@ def _other_roles(repo, clis):
         missing = "neither the claude nor the codex command is installed"
         silent = [entry["agent"] for entry in advising if not entry["models"]]
         if silent:
-            missing += ", and %s lists no model: sign in to it first" % " and ".join(silent)
+            missing += ", and %s listed no model: sign in to it, or try again if Orca was slow" % " and ".join(silent)
         elif clis or usable:
             missing += (", and nothing else here can be asked for advice (found: %s): outside Orca veto look asks "
                         "only claude, codex and opencode" % ", ".join(clis or [e["agent"] for e in usable]))
