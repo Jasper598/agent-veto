@@ -34,6 +34,9 @@ REASONS = {
                  "files, then hand it in again."),
     "tests": ("tests failed", "Merge the main branch into the branch, make the tests pass, then hand it in "
               "again."),
+    "collision": ("files that differ only in the case of their names", "This computer can hold only one file of "
+                  "each such pair, so what the tests see is not all of it. Rename one of each in the branch, then "
+                  "hand it in again."),
     "withdrawn": ("withdrawn, its branch was deleted", "Nothing to fix. If it is still wanted, make the "
                   "branch again at that commit and hand it in."),
 }
@@ -114,7 +117,7 @@ def _uncommitted(repo, branch):
     """The files that are not committed in the worktrees of `branch`, new ones included."""
     files = []
     for worktree in repo.worktrees():
-        if worktree.branch != branch:
+        if not repo.same_branch(worktree.branch, branch):
             continue
         if not worktree.exists:
             print("Warning: the workspace of %s at %s is not there, so files that are not committed there "
@@ -191,13 +194,32 @@ def _combine(repo, state, base, ready):
     batch, heads = [], [base]
     with state.temporary_checkout(base, "merge") as checkout:
         for entry in ready:
-            files = repo.combine(checkout, entry["branch"], entry["commit"])
+            why, files = "conflict", repo.combine(checkout, entry["branch"], entry["commit"])
+            if not files:
+                head = repo.git(*IN_TEMPORARY, "rev-parse", "HEAD", cwd=checkout)
+                why, files = "collision", _collisions(repo, head) if repo.ignorecase else []
+                if files:  # take it back out; checkout-index writes again what the file of its twin replaced
+                    repo.git(*IN_TEMPORARY, "reset", "--quiet", "--hard", heads[-1], cwd=checkout)
+                    repo.git(*IN_TEMPORARY, "checkout-index", "--all", "--force", cwd=checkout)
             if not files:
                 batch.append(entry)
-                heads.append(repo.git(*IN_TEMPORARY, "rev-parse", "HEAD", cwd=checkout))
+                heads.append(head)
             elif not batch:
-                _refuse(state, entry, "conflict", files)
+                _refuse(state, entry, why, files)
     return batch, heads
+
+
+def _collisions(repo, commit):
+    """A sentence for each group of names in `commit` that differ only in case, of two files, or of a file and a
+    folder: where case does not count, a checkout holds one of them only."""
+    spellings = {}  # casefolded name -> {name: True if it is a file}
+    for path in repo.git("ls-tree", "-r", "--name-only", "-z", commit).split("\0"):
+        parts = path.split("/") if path else []
+        for length in range(1, len(parts) + 1):
+            name = "/".join(parts[:length])
+            spellings.setdefault(name.casefold(), {})[name] = length == len(parts)
+    return ["%s differ only in case" % " and ".join(sorted(names)) for names in spellings.values()
+            if len(names) > 1 and any(names.values())]
 
 
 def _check_room(repo, old, new):
@@ -323,8 +345,8 @@ def run_tests(repo, state, settings, commit, told):
     Each command runs in a shell (sh; cmd.exe on Windows) at the top of the checkout, without the GIT_
     variables, without the variables that hold the keys of the advisers (what is tested is not trusted
     with them) and without input, in a process group of its own; all of them together have
-    settings.test_minutes. Whatever they started is stopped when the run is over. All output goes to a new
-    log in .shared_agent/logs.
+    settings.test_minutes. Their environment is as proc.for_the_project() makes it. Whatever they started is
+    stopped when the run is over. All output goes to a new log in .shared_agent/logs, which ends up as UTF-8.
 
     Call while holding state.lock(): the checkout is written down as one of veto merge's, which the
     next holder of the lock clears away if a cut leaves it behind.
@@ -345,34 +367,39 @@ def run_tests(repo, state, settings, commit, told):
     log = folder / ("%s-%s.log" % (timestamp().replace(":", ""), commit[:12]))
     env = osutil.without({name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
                          config.key_variables(settings))
-    with open(log, "ab") as output, state.temporary_checkout(commit, "merge") as checkout:
-        started = []
-        try:
-            deadline = time.monotonic() + settings.test_minutes * 60
-            for command in commands:
-                stop_if(told)
-                output.write(("$ %s\n" % command).encode())
-                output.flush()
-                # A group of its own, so that everything the command starts can be stopped with it.
-                process = proc.popen(command, shell=True, cwd=checkout, env=env, stdin=subprocess.DEVNULL,
-                                     stdout=output, stderr=output)
-                started.append(process)
-                while process.poll() is None and time.monotonic() < deadline:
+    try:
+        with open(log, "ab") as output, state.temporary_checkout(commit, "merge") as checkout:
+            env = proc.for_the_project(env, checkout, repo.root)
+            started = []
+            try:
+                deadline = time.monotonic() + settings.test_minutes * 60
+                for command in commands:
                     stop_if(told)
-                    time.sleep(POLL)
-                code = process.poll()
-                if code is None:
-                    note = "The tests were stopped after %g minutes (test_minutes), while running: %s" % (
-                        settings.test_minutes, command)
-                    output.write(("\nveto: %s\n" % note).encode())
-                    return Run(False, str(log), note)
-                if code:
-                    output.write(("\nveto: the command ended with %d\n" % code).encode())
-                    return Run(False, str(log))
-            return Run(True, str(log))
-        finally:
-            for process in started:  # only now: what setup started may be what the tests need
-                kill_group(process)
+                    output.write(("$ %s\n" % command).encode())
+                    output.flush()
+                    # A group of its own, so that everything the command starts can be stopped with it.
+                    process = proc.popen(command, contained=True, shell=True, cwd=checkout, env=env,
+                                         stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+                    started.append(process)
+                    while process.poll() is None and time.monotonic() < deadline:
+                        stop_if(told)
+                        time.sleep(POLL)
+                    code = process.poll()
+                    if code is None:
+                        note = "The tests were stopped after %g minutes (test_minutes), while running: %s" % (
+                            settings.test_minutes, command)
+                        output.write(("\nveto: %s\n" % note).encode())
+                        return Run(False, str(log), note)
+                    if code:
+                        output.write(("\nveto: the command ended with %d\n" % code).encode())
+                        return Run(False, str(log))
+                return Run(True, str(log))
+            finally:
+                for process in started:  # only now: what setup started may be what the tests need
+                    kill_group(process)
+    finally:
+        with contextlib.suppress(OSError):  # a log that stays as it is, is still a log
+            osutil.utf8_file(log)
 
 
 def log_tail(path):
@@ -381,7 +408,7 @@ def log_tail(path):
     try:
         with open(path, "rb") as file:
             file.seek(max(0, file.seek(0, os.SEEK_END) - 65536))
-            return [line.decode(errors="replace") for line in file.read().splitlines()[-TAIL_LINES:]]
+            return [osutil.readable(line) for line in file.read().splitlines()[-TAIL_LINES:]]
     except OSError as error:
         return ["(the log cannot be read: %s)" % error]
 

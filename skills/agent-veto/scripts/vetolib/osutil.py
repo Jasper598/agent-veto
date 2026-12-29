@@ -5,14 +5,17 @@ veto panel or a virus scanner may have one open: those steps are tried again. Lo
 their own that hold nothing, because Windows keeps others from reading the locked bytes.
 """
 
+import codecs
 import contextlib
 import errno
+import locale
 import os
 import shlex
 import shutil
 import stat
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
@@ -63,6 +66,27 @@ def rmdir(path):
 def read_bytes(path):
     """path.read_bytes(), also while another veto is replacing or removing that file."""
     return _retried(path.read_bytes)
+
+
+def utf8_file(path):
+    """Write the file `path`, which programs wrote, in UTF-8 where it is something else: the whole of a UTF-16
+    file, as the ">" of Windows PowerShell 5.1 writes it, or else the lines that are not UTF-8."""
+    with open(path, "rb") as file:
+        wide = file.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        file.seek(0)
+        if not wide and all(_is_utf8(line) for line in file):
+            return
+    converted = path.with_name(path.name + ".utf8")
+    try:
+        with open(path, "rb") as source, open(converted, "wb") as target:
+            if wide:
+                target.write(source.read().decode("utf-16", "replace").encode("utf-8"))
+            else:
+                for line in source:
+                    target.write(readable(line).encode("utf-8"))
+        replace(converted, path)
+    finally:
+        converted.unlink(missing_ok=True)
 
 
 def _writable_again(function, path, error):
@@ -156,6 +180,36 @@ def is_within(path, folder):
 
 
 # --- text, commands and the environment
+
+
+def _is_utf8(data):
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _own_encoding():
+    """The encoding in which the computer's own programs write, such as GBK on a Chinese Windows."""
+    own = locale.getpreferredencoding(False) or "cp936"
+    if WINDOWS and codecs.lookup(own).name == "utf-8":  # Python's UTF-8 mode: ask what the computer uses
+        own = locale.getencoding() or "cp936"
+    return own
+
+
+def readable(data):
+    """What a program wrote, as str. Each line is read as UTF-8 where it is that, and else in the computer's
+    own encoding: a log may hold lines of both."""
+    lines = data.split(b"\n")
+    return "\n".join(line.decode("utf-8") if _is_utf8(line) else line.decode(_own_encoding(), "replace")
+                     for line in lines)
+
+
+def fold(name):
+    """`name` with the case of its letters taken away, and é written in one way: two names that fold alike are
+    one on the file systems that take no note of case, those of macOS and Windows."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
 
 
 def decode(data):

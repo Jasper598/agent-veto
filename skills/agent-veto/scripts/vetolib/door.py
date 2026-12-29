@@ -77,7 +77,25 @@ def can_write(repo, path):
     relative = real.relative_to(os.path.realpath(worktree.path))
     if os.path.normcase(relative.parts[0]) == ".git":
         return False
+    if repo.ignorecase:  # a tracked "Hooks/Reference-Transaction" is this very file there
+        return not repo.git("ls-files", "--", ":(icase,literal)" + relative.as_posix(), cwd=worktree.path)
     return not repo.git("--literal-pathspecs", "ls-files", "--", relative.as_posix(), cwd=worktree.path)
+
+
+def spelled(place):
+    """The name of the file `place` as its folder has it: on a file system that takes no note of case, the file
+    that Git runs as reference-transaction may be called "Reference-Transaction". place.name if there is none."""
+    try:
+        there = os.lstat(place)
+        names = os.listdir(place.parent)
+    except OSError:
+        return place.name
+    if place.name in names:
+        return place.name
+    for name in names:
+        if osutil.fold(name) == osutil.fold(place.name) and os.path.samestat(there, os.lstat(place.parent / name)):
+            return name
+    return place.name
 
 
 def executable(place):
@@ -167,7 +185,9 @@ def probe(repo, worktree=None):
     if repo.base is None:
         return False
     cwd = worktree or repo.root
-    ref = "refs/heads/%s" % repo.base
+    names = [repo.base]
+    if repo.ignorecase and not repo.base.isascii() and repo.base.swapcase() != repo.base:
+        names.append(repo.base.swapcase())  # the same branch there, which the hook has to know
     tip = repo.branch_tip(repo.base)
     if tip is None:
         raise Attention("the self-test could not run: there is no branch %s" % repo.base)
@@ -179,6 +199,11 @@ def probe(repo, worktree=None):
     blob = repo.git("hash-object", "-w", "--stdin", input="probe\n", cwd=cwd)
     tree = repo.git("mktree", input="100644 blob %s\tagent-veto-probe\n" % blob, cwd=cwd)
     commit = repo.git("commit-tree", "--no-gpg-sign", tree, "-p", tip, "-m", "probe", env=who, cwd=cwd)
+    return all(_refused(repo, cwd, "refs/heads/" + name, commit) for name in names)
+
+
+def _refused(repo, cwd, ref, commit):
+    """True if the hook refuses to move `ref` to `commit`; nothing is moved either way."""
     for pause in LOCK_PAUSES:  # a merge that is moving the branch holds it for a moment
         time.sleep(pause)
         done = repo.git("update-ref", "--stdin", cwd=cwd, ok=False,

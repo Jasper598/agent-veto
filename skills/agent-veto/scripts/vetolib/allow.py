@@ -217,7 +217,7 @@ def _own_work(repo, state, answer, allowed):
 def _require_committed(repo, branch):
     """Stop if a workspace of `branch` holds work that would be left behind."""
     for worktree in repo.worktrees():
-        if worktree.branch == branch:
+        if repo.same_branch(worktree.branch, branch):
             if not worktree.exists:
                 print("veto: warning: the workspace of %s at %s is not there, so work left uncommitted in it "
                       "cannot be checked." % (branch, worktree.path), file=sys.stderr)

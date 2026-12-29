@@ -159,8 +159,9 @@ class Found(Installing):
     def test_test_commands_of_the_common_kinds(self):
         real = '{"scripts": {"test": "node t.js"}}'
         npm = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
-        # This scene's PATH has no Python: on Windows veto names "python" then, as python3 is often no Python there.
-        pytest = "%s -m pytest -q" % ("python" if helpers.WINDOWS else "python3")
+        # This scene's PATH has no Python: on Windows, where a name such as "python3" may only say how to install
+        # it, veto then names no test command for pytest.
+        pytest = [] if helpers.WINDOWS else ["python3 -m pytest -q"]
         cases = [
             ({"package.json": real}, (["npm install"], ["npm test"])),
             ({"package.json": real, "package-lock.json": "{}"}, (["npm ci"], ["npm test"])),
@@ -171,8 +172,8 @@ class Found(Installing):
             ({"package.json": npm, "package-lock.json": "{}"}, ([], [])),
             ({"package.json": "not json"}, ([], [])),
             ({"package.json": '{"scripts": null}'}, ([], [])),
-            ({"pytest.ini": ""}, ([], [pytest])),
-            ({"pyproject.toml": '[project]\ndependencies = ["pytest>=8"]\n'}, ([], [pytest])),
+            ({"pytest.ini": ""}, ([], pytest)),
+            ({"pyproject.toml": '[project]\ndependencies = ["pytest>=8"]\n'}, ([], pytest)),
             ({"pyproject.toml": "[project]\n"}, ([], [])),
             ({"Cargo.toml": ""}, ([], ["cargo test"])),
             ({"go.mod": ""}, ([], ["go test ./..."])),

@@ -87,14 +87,15 @@ def _limit(job, flags):
     return _kernel32.SetInformationJobObject(job, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits))
 
 
-def new_job(process):
+def new_job(process, breakaway=True):
     """A job that holds the process with the handle `process`, so that everything it starts is in it too, or None
     if there is none to be had. When the last handle of the job closes, also when veto is killed, all of it
-    is stopped."""
+    is stopped. Without `breakaway`, a process in it cannot start one outside it."""
     job = _kernel32.CreateJobObjectW(None, None)
     if not job:
         return None
-    if _limit(job, _KILL_ON_JOB_CLOSE | _BREAKAWAY_OK) and _kernel32.AssignProcessToJobObject(job, process):
+    flags = _KILL_ON_JOB_CLOSE | (_BREAKAWAY_OK if breakaway else 0)
+    if _limit(job, flags) and _kernel32.AssignProcessToJobObject(job, process):
         return job
     _kernel32.CloseHandle(job)
     return None

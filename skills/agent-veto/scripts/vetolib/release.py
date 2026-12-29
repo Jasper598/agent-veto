@@ -214,7 +214,7 @@ def _uncommitted(repo, branch):
     """True if a workspace of `branch` has files that are not committed, or is not there to be asked."""
     return any(not worktree.exists or repo.git("--no-optional-locks", "status", "--porcelain",
                                                "--untracked-files=normal", cwd=worktree.path)
-               for worktree in repo.worktrees() if worktree.branch == branch)
+               for worktree in repo.worktrees() if repo.same_branch(worktree.branch, branch))
 
 
 def _still_back(back, tip):

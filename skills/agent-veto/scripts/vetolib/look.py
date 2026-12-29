@@ -743,6 +743,7 @@ def _start(repo, folder, number, settings, look, part, question, env):
     draft = answer.with_name(answer.name + ".part")
     task = repo.root / part["task_file"]
     env = osutil.without(env, config.key_variables(settings))  # the keys of the advisers asked by API are not for it
+    env = proc.for_the_project(env, clone, repo.root)
     shell = False
     if adviser.mode == "command":
         task = folder / ("%d.prompt" % number)
@@ -750,9 +751,8 @@ def _start(repo, folder, number, settings, look, part, question, env):
         env.update(VETO_PROMPT_FILE=str(task), VETO_OUTPUT_FILE=str(draft), VETO_MODEL=adviser.model,
                    VETO_EFFORT=adviser.effort, VETO_REPO_DIR=str(clone))
         command, kind, name = ["sh", "-c", adviser.command], "command", "the command"
-        if osutil.WINDOWS:  # cmd.exe, which must not take a file of the project for the owner's command
+        if osutil.WINDOWS:  # cmd.exe, which is told not to take a file of the project for the owner's command
             shell = True
-            env = {**osutil.without(env, [proc.HERE_LAST]), proc.HERE_LAST: "1"}
             try:
                 command = proc.shell_command(adviser.command)
             except ValueError as error:
@@ -762,8 +762,8 @@ def _start(repo, folder, number, settings, look, part, question, env):
     out, err = folder / ("%d.out" % number), folder / ("%d.err" % number)
     try:
         with open(task, "rb") as stdin, open(out, "wb") as o, open(err, "wb") as e:
-            process = proc.popen(command if shell else proc.command_line(command, env), shell=shell, cwd=clone,
-                                 env=env, stdin=stdin, stdout=o, stderr=e)
+            process = proc.popen(command if shell else proc.command_line(command, env, clone, repo.root),
+                                 contained=True, shell=shell, cwd=clone, env=env, stdin=stdin, stdout=o, stderr=e)
     except OSError as error:
         raise Attention("%s cannot be run: %s" % (name, error)) from None
     return _Tool(process, kind, out, err, draft)
@@ -801,8 +801,7 @@ class _Tool:
     def stop(self):
         proc.kill_group(self.process)
         if self.kind not in ("claude", "codex"):  # nothing of an answer that was not kept stays
-            with contextlib.suppress(OSError):
-                self.draft.unlink(missing_ok=True)
+            _discard(self.draft)
 
     def keep(self, draft):
         """Write the answer to `draft`, unless the tool did that itself. Returns None, or why there is none."""
@@ -822,7 +821,9 @@ class _Tool:
             else:
                 why = "%s gave no answer: %s" % (name, _last_words(self.err))
         if why:
-            draft.unlink(missing_ok=True)
+            _discard(draft)
+        else:
+            osutil.utf8_file(draft)  # a command on a Chinese Windows may write in GBK
         return why
 
 
@@ -926,6 +927,13 @@ def _keep_answer(repo, part, job):
     return why
 
 
+def _discard(draft):
+    """Remove the half answer `draft`, also while another program has it open for a moment. If it cannot be
+    removed it stays: why there is no answer matters more than that."""
+    with contextlib.suppress(OSError):
+        osutil.unlink(draft, missing_ok=True)
+
+
 def _claude_answer(code, out, err, draft):
     """Write the "result" of claude's JSON to `draft`. Returns None, or why there is no answer."""
     try:
@@ -954,7 +962,7 @@ def _last_words(*logs):
     """The end of what a CLI printed, from the first of `logs` that says anything."""
     for log in logs:
         try:
-            text = log.read_bytes()[-2000:].decode(errors="replace").strip()
+            text = osutil.readable(log.read_bytes()[-2000:]).strip()
         except OSError:
             continue
         if text:

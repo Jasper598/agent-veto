@@ -47,7 +47,7 @@ def _releases(url):
     command = ["git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", url]
     try:
         # A group of its own: no terminal to ask on, and its helpers can be stopped with it.
-        process = proc.popen(proc.command_line(command, env), env=env, stdin=subprocess.DEVNULL,
+        process = proc.popen(proc.command_line(command, env), contained=True, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
         return None
@@ -56,12 +56,12 @@ def _releases(url):
     except subprocess.TimeoutExpired:
         return None
     finally:
-        if process.returncode is None:
-            proc.kill_group(process)
+        unfinished = process.returncode is None
+        proc.kill_group(process)  # also a helper that Git left running, after it ended well too
+        if unfinished:
             with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
                 process.communicate(timeout=TIMEOUT)  # what is left in the pipe, which is closed then
-        else:
-            proc.release(process)
     if process.returncode:
         return None
-    return [tuple(map(int, found)) for found in _RELEASE.findall(out.decode(errors="replace"))]
+    text = out.decode(errors="replace").replace("\r", "")  # a Windows Git, or what stands for one, ends CR LF
+    return [tuple(map(int, found)) for found in _RELEASE.findall(text)]

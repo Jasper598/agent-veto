@@ -96,6 +96,8 @@ _ROW = {"agent": "the name of an AI tool", "model": "a model name", "effort": "a
         "api_key_env": "the name of an environment variable"}
 _SECRET_NAME = re.compile(r"(?i)api[_-]?key|token|secret|passw|^key$")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# What a line that names the variable of a key looks like, also in a file that cannot be read as TOML.
+_NAMES_A_KEY = re.compile(r"""api_key_env\s*=\s*["']([A-Za-z_][A-Za-z0-9_]*)["']""")
 _HOST_AND_PORT = re.compile(r"(?:\[[0-9A-Fa-f:.%]+\]|[^\[\]:@\\/?#]+)(?::[0-9]{0,5})?")
 _KEYS = "store only the environment variable name in api_key_env, never a raw key"
 
@@ -240,14 +242,35 @@ def key_variables(settings):
 
 
 def named_key_variables(repo):
-    """The api_key_env names in the settings file of `repo`, also in one that load() refuses; none when
-    there is no file to read. For keeping keys from programs that have no business with them."""
+    """The api_key_env names in the settings file of `repo`; see key_names()."""
+    return key_names(repo.root)
+
+
+def key_names(root):
+    """Every name that the settings file below `root` gives for api_key_env, also in a file that load()
+    refuses: wherever it stands in the TOML, and in a file that is not TOML on any line that looks like it.
+    None when there is no file to read. For keeping keys from programs that have no business with them."""
     try:
-        data = _read(repo)
-    except Attention:
+        text = (root / PATH).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
         return set()
-    rows = [row for name in ("writers", "advisers") if isinstance(data.get(name), list) for row in data[name]]
-    return {row["api_key_env"] for row in rows if isinstance(row, dict) and isinstance(row.get("api_key_env"), str)}
+    try:
+        return set(_names_in(tomllib.loads(text)))
+    except tomllib.TOMLDecodeError:
+        return set(_NAMES_A_KEY.findall(text))
+
+
+def _names_in(value):
+    """The text of every api_key_env in `value`, which tomllib gave."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "api_key_env" and isinstance(item, str):
+                yield item
+            else:
+                yield from _names_in(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _names_in(item)
 
 
 # --- writing the roles back

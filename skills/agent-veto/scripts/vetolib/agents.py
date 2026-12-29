@@ -56,9 +56,10 @@ def orca_command():
 
 
 def orca(repo, *args, timeout=60):
-    """Run the orca CLI at the top of the repository. Returns the CompletedProcess; may raise OSError or
-    subprocess.TimeoutExpired."""
-    return proc.captured([orca_command(), *args], cwd=repo.root, timeout=timeout, text=True)
+    """Run the orca CLI at the top of the repository, without the keys of the advisers. Returns the
+    CompletedProcess; may raise OSError or subprocess.TimeoutExpired."""
+    env = osutil.without(os.environ, config.named_key_variables(repo))
+    return proc.captured([orca_command(), *args], cwd=repo.root, timeout=timeout, env=env, text=True)
 
 
 def orca_repo(repo, ask=orca):
@@ -96,8 +97,8 @@ def _quick(repo, command, timeout, env=None):
     to a file, not through a pipe that a process it leaves behind could hold open, and all of its
     processes are stopped at the end. Returns a CompletedProcess without stderr."""
     with tempfile.TemporaryFile() as output:
-        process = proc.popen(proc.command_line(command, env), cwd=repo.root, env=env, stdin=subprocess.DEVNULL,
-                             stdout=output, stderr=subprocess.DEVNULL)
+        process = proc.popen(proc.command_line(command, env, repo.root), cwd=repo.root, env=env,
+                             stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
         try:
             code = process.wait(timeout)
         finally:
@@ -175,7 +176,7 @@ def discover_catalog(repo):
          "api_templates": [{"id", "label", "api_base", "api_key_env", "env_present", "models": [str]}]}
         No value of an environment variable is in it.
     """
-    on_path = [name for name in COMMANDS if proc.which(name)]
+    on_path = [name for name in COMMANDS if proc.which(name, cwd=repo.root)]
     here = {COMMANDS[name] for name in on_path}
     # The tools only say what they have, and have no business with the keys of the advisers.
     env = osutil.without(os.environ, config.named_key_variables(repo))

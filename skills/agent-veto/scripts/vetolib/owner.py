@@ -8,9 +8,10 @@ import json
 import os
 import re
 import subprocess
+from pathlib import Path
 from typing import NamedTuple
 
-from vetolib import proc
+from vetolib import config, osutil, proc
 from vetolib.repo import Attention
 
 
@@ -86,8 +87,9 @@ def require_unused(state, answer, branch=None):
 def _from_item(item, cwd):
     orca = os.environ.get("ORCA_CLI_COMMAND") or "orca"
     instead = "If the owner answered in the chat, use --said with their exact words."
+    env = osutil.without(os.environ, config.key_names(Path(cwd)))  # Orca has no business with advisers' keys
     try:
-        done = proc.captured([orca, "bot", "item", "show", item, "--json"], cwd=cwd, timeout=60)
+        done = proc.captured([orca, "bot", "item", "show", item, "--json"], cwd=cwd, timeout=60, env=env)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Attention("Orca could not be asked: %s. %s" % (error, instead)) from None
     try:

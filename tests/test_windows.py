@@ -12,11 +12,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import helpers
-from stand_ins import only_these_clis, only_tools
-from vetolib import agents, door, install, look, osutil, panel, proc, status, updates
+from stand_ins import only_these_clis, only_tools, quiet, script
+from vetolib import agents, config, door, install, look, merge, osutil, owner, panel, proc, status, updates
 from vetolib.repo import Attention
 from vetolib.state import replace_file
 
@@ -72,6 +73,46 @@ helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]
 Path(__file__).with_name("sleeper").write_text(str(helper.pid))
 time.sleep(120)
 '''
+
+
+# A git that lists a release, with CR LF, and ends well, leaving a helper whose number it writes beside it.
+LEAVES_A_HELPER = r'''
+import subprocess, sys
+from pathlib import Path
+helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+Path(__file__).with_name("helper").write_text(str(helper.pid))
+sys.stdout.buffer.write(b"0123\trefs/tags/v9.8.7\r\n")
+'''
+# Tries to start a program outside the job it runs in, and says whether Windows let it.
+BREAKS_OUT = r'''
+import subprocess, sys
+try:
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                     creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)
+except OSError:
+    print("refused")
+else:
+    print("out")
+'''
+# An `orca` whose answer to `bot item show` says whether it sees the key.
+ORCA_SEES = r'''
+import json, os
+seen = "seen" if any(name.upper() == "DEEPSEEK_API_KEY" for name in os.environ) else "unseen"
+event = {"id": "e1", "kind": "commented", "actor": {"kind": "owner"}, "data": {"text": seen}, "at": 1}
+print(json.dumps({"ok": True, "result": {"item": {}, "events": [event]}}))
+'''
+
+
+def as_windows(module):
+    """For the time of this, the osutil that `module` uses says that it is on Windows."""
+    return mock.patch.object(module, "osutil", SimpleNamespace(**{**vars(osutil), "WINDOWS": True}))
+
+
+def takes_no_note_of_case(folder):
+    """True where "Probe" and "probe" are one file, as on macOS and Windows."""
+    (folder / "Probe").touch()
+    return (folder / "probe").exists()
 
 
 def alive(pid):
@@ -131,6 +172,17 @@ class Case(helpers.TestCase):
     def done(self, run, code=0):
         self.assertEqual(run.returncode, code, run.stdout + run.stderr)
         return run.stdout + run.stderr
+
+    def assertStops(self, pid):
+        deadline = time.monotonic() + 30
+        while alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(alive(pid), "process %d still runs" % pid)
+
+    def run_of_the_tests(self, project, **settings):
+        """A Run of the tests that `settings` name, on main."""
+        project.configure(**settings)
+        return merge.run_tests(project.repo(), project.state(), config.load(project.repo()), project.rev(), [])
 
 
 class Locks(Case):
@@ -541,6 +593,351 @@ class Veto(Case):
         with panel.Panel(project.repo()) as first:
             with self.assertRaises(OSError):
                 panel.Panel(project.repo(), first.port).server_close()
+
+
+class Decoys(Case):
+    """Nothing in the project runs in the place of the programs of this computer."""
+
+    def test_no_folder_of_the_project_is_searched_however_path_names_it(self):
+        project = self.project(door=False)
+        self.tool(project.root, "veto-tool", "raise SystemExit(3)")
+        real = self.tool(self.folder / "tools", "veto-tool", "print('real')")
+        below = project.root / "sub"
+        below.mkdir()
+        path = os.pathsep.join([str(project.root), ".", "", str(real.parent)])
+        with contextlib.chdir(below):
+            env = {**os.environ, "PATH": path}
+            self.assertTrue(osutil.same_path(proc.which("veto-tool", env), real))
+            done = proc.captured(["veto-tool"], cwd=below, timeout=WAIT, env=env)
+        self.assertEqual((done.returncode, done.stdout.split()), (0, [b"real"]), done.stderr)
+        env = {**os.environ, "PATH": str(project.root)}
+        self.assertIsNone(proc.which("veto-tool", env, cwd=self.folder, root=project.root))
+
+    def test_a_test_command_never_runs_a_file_of_the_copy_it_tests(self):
+        decoy = ("veto-tool.cmd", "@exit /b 7\r\n") if WINDOWS else ("veto-tool", "#!/bin/sh\nexit 7\n")
+        project = self.project(dict([decoy]), door=False)
+        project.git("update-index", "--chmod=+x", decoy[0])
+        project.git("commit", "--quiet", "-m", "executable")
+        self.tool(self.folder / "tools", "veto-tool", "print('the real one')")
+        with self.environment(PATH=os.pathsep.join([".", "", str(self.folder / "tools"), os.environ["PATH"]])):
+            result = self.run_of_the_tests(project, test=["veto-tool"])
+        log = Path(result.log).read_text(encoding="utf-8")
+        self.assertTrue(result.passed, log)
+        self.assertIn("the real one", log)
+
+    def test_the_environment_of_a_command_in_a_copy_of_the_project(self):
+        clone, root, tools = self.folder / "clone", self.folder / "root", self.folder / "tools"
+        path = os.pathsep.join(["", ".", str(clone), str(root), "node_modules/.bin", str(tools)])
+        env = proc.for_the_project({"PATH": path, "PYTHONUTF8": "0"}, clone, root)
+        self.assertEqual(env["PATH"].split(os.pathsep), ["node_modules/.bin", str(tools)])
+        self.assertEqual((env["PYTHONUTF8"], env["PYTHONIOENCODING"], env[proc.HERE_LAST]), ("0", "utf-8", "1"))
+
+
+class Encodings(Case):
+    """What programs on a Chinese Windows write in GBK stays readable."""
+
+    def gbk_computer(self):
+        return mock.patch("locale.getpreferredencoding", return_value="cp936")
+
+    def test_the_log_of_a_test_run_ends_up_in_utf_8(self):
+        words = "合并失败"
+        code = ("import os, sys; sys.stdout.buffer.write((sys.argv[1] + chr(10)).encode(sys.argv[2])); "
+                "sys.exit(os.environ['PYTHONUTF8'] != '1' or os.environ['PYTHONIOENCODING'] != 'utf-8')")
+        with self.gbk_computer(), self.environment(PYTHONUTF8="", PYTHONIOENCODING=""):
+            result = self.run_of_the_tests(self.project(), test=[helpers.python_command(code, words, "gbk")])
+            tail = merge.log_tail(result.log)
+        self.assertTrue(result.passed, tail)
+        self.assertIn(words, tail)
+        self.assertIn("\n%s\n" % words, Path(result.log).read_bytes().decode("utf-8").replace("\r", ""))
+
+    def test_lines_of_both_encodings_are_read(self):
+        log = self.folder / "both.log"
+        log.write_bytes("成功\n".encode("utf-8") + "合并失败\n".encode("gbk"))
+        with self.gbk_computer():
+            self.assertEqual(merge.log_tail(log), ["成功", "合并失败"])
+
+    def tool_that_ended(self, code, draft_bytes=None):
+        out, err, draft = (self.folder / name for name in ("out", "err", "plan-1.md.part"))
+        out.write_bytes(b"")
+        err.write_bytes(b"the adviser broke\n")
+        if draft_bytes:
+            draft.write_bytes(draft_bytes)
+        return look._Tool(SimpleNamespace(returncode=code), "command", out, err, draft), draft
+
+    def test_an_answer_in_gbk_is_kept_in_utf_8(self):
+        tool, draft = self.tool_that_ended(0, "中文意见\n".encode("gbk"))
+        with self.gbk_computer():
+            self.assertIsNone(tool.keep(draft))
+        self.assertEqual(draft.read_text(encoding="utf-8"), "中文意见\n")
+
+    def test_an_answer_that_windows_powershell_wrote_is_kept_in_utf_8(self):
+        tool, draft = self.tool_that_ended(0, "中文意见\r\n".encode("utf-16"))
+        self.assertIsNone(tool.keep(draft))
+        self.assertEqual(draft.read_bytes().decode("utf-8"), "中文意见\r\n")
+
+    def test_a_half_answer_that_cannot_be_removed_does_not_hide_why(self):
+        tool, draft = self.tool_that_ended(3, b"half")
+        with mock.patch.object(osutil, "unlink", side_effect=PermissionError(13, "in use")):
+            self.assertIn("the adviser broke", tool.keep(draft))
+
+
+class CaseOfLetters(Case):
+    """Where the file system takes no note of case (core.ignorecase), two spellings are one."""
+
+    def test_the_hook_takes_another_spelling_of_the_main_branch_for_it(self):
+        project = self.project(door=False)
+        project.git("branch", "--move", "main", "équipe")
+        project.git("config", "core.ignorecase", "true")
+        hook = project.root / ".git/hooks/reference-transaction"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(door.HOOK)
+        hook.chmod(0o755)
+        project.git("config", "agent-veto.base", "équipe")
+        main = project.rev("équipe")
+        project.state().append("init", main=main)
+        commit = project.git("commit-tree", "équipe^{tree}", "-p", main, "-m", "not approved")
+        for name in ("équipe", "Équipe", "ÉQUIPE"):
+            refused = project.git("update-ref", "refs/heads/" + name, commit, check=False)
+            self.assertNotEqual(refused.returncode, 0, name)
+            self.assertIn("agent-veto: no approval", refused.stderr)
+        self.assertEqual(project.rev("équipe"), main)
+        self.assertTrue(door.probe(project.repo()))
+        project.git("branch", "功能", main)  # another name with letters outside ASCII is free
+        project.write(".git/agent-veto/safe-mode.json", "{}")
+        refused = project.git("update-ref", "refs/heads/Équipe", commit, check=False)
+        self.assertIn("agent-veto: safe mode", refused.stderr)
+        if not WINDOWS:  # without Python to tell, such a name is refused
+            tools = self.folder / "no python"
+            tools.mkdir()
+            with mock.patch.dict(os.environ, PATH=only_tools(tools)):
+                refused = project.git("branch", "其他", main, check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("without Python", refused.stderr.replace("that takes Python, and none was found",
+                                                                  "without Python"))
+
+    def test_a_branch_with_two_names_that_differ_in_case_only_is_sent_back(self):
+        project = self.project()
+        project.configure()
+        project.start_version()
+        blob = project.git("rev-parse", "main:readme.txt")
+        tree = project.git("mktree", input="100644 blob %s\tREADME.txt\n100644 blob %s\treadme.txt\n" % (blob, blob))
+        project.git("branch", "collide", project.git("commit-tree", tree, "-p", "main", "-m", "collide"))
+        project.git("config", "core.ignorecase", "true")
+        main = project.rev()
+        out = self.done(project.veto("merge", "collide"), code=1)
+        self.assertIn("README.txt and readme.txt differ only in case", out)
+        self.assertEqual(project.rev(), main)
+
+    def test_main_checked_out_under_another_spelling_gets_the_files_too(self):
+        project = self.project()
+        project.configure()
+        project.start_version()
+        project.work("login", {"login.py": "L = 1\n"})
+        project.git("config", "core.ignorecase", "true")
+        project.git("symbolic-ref", "HEAD", "refs/heads/Main")  # as after "git checkout Main" there
+        self.done(project.veto("merge", "login"))
+        self.assertEqual(project.git("symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual((project.root / "login.py").read_text(), "L = 1\n")
+
+    def test_work_is_handed_in_by_the_exact_name_of_its_branch_with_nothing_left_out(self):
+        project = self.project()
+        project.configure()
+        project.start_version()
+        project.work("login", {"login.py": "L = 1\n"})
+        project.git("config", "core.ignorecase", "true")
+        self.assertIn("no such branch", self.done(project.veto("merge", "Login"), code=1))
+        worktree = project.worktree("login")
+        (worktree / "login.py").write_text("L = 2\n")
+        project.git("symbolic-ref", "HEAD", "refs/heads/Login", cwd=worktree)
+        self.assertIn("uncommitted files", self.done(project.veto("merge", "login"), code=1))
+
+    def test_a_tracked_hook_spelled_otherwise_is_left_to_the_owner(self):
+        project = self.project({"Hooks/Reference-Transaction": "#!/bin/sh\n"}, door=False)
+        project.git("config", "core.ignorecase", "true")
+        self.assertFalse(door.can_write(project.repo(), project.root / "hooks" / "reference-transaction"))
+
+    def test_the_hook_that_was_there_gets_its_own_spelling_back(self):
+        if not takes_no_note_of_case(self.folder):
+            self.skipTest("this file system takes note of case")
+        project = self.project(door=False)
+        project.configure()
+        hook = project.root / ".git/hooks/Reference-Transaction"
+        hook.parent.mkdir(exist_ok=True)
+        script(hook, "exit 0\n")
+        with self.environment():
+            self.done(project.veto("init", "--yes"))
+            self.done(project.veto("uninstall", "--yes"))
+        self.assertIn("Reference-Transaction", os.listdir(hook.parent))
+
+    @unittest.skipUnless(WINDOWS, "POSIX removes the folder while the lock is held")
+    def test_uninstalling_keeps_what_a_new_init_writes_meanwhile(self):
+        state = self.project().state()
+        let_go = state._let_go
+
+        def let_go_and_let_another_write():
+            let_go()
+            (state.dir / "installed.json").write_text("{}")
+
+        with state.lock(), mock.patch.object(state, "_let_go", let_go_and_let_another_write):
+            state.remove()
+        self.assertEqual(os.listdir(state.dir), ["installed.json"])
+
+    def test_a_workspace_still_waited_for_is_kept_however_its_path_is_written(self):
+        project = self.project()
+        place = self.folder / "look"
+        place.mkdir()
+        again = str(place).upper().replace("\\", "/") if WINDOWS else str(place) + "/."
+        project.write("a.md", "answer\n")
+        record = [{"kind": "look", "what": what, "version": "v1",
+                   "parts": [{"workspace": workspace, "answer_file": answer}]}
+                  for what, workspace, answer in (("plan", str(place), "a.md"), ("code", again, "b.md"))]
+        self.assertEqual(status._finished_workspaces(project.repo(), record), [])
+
+
+class KeysElsewhere(Case):
+    """The keys of the advisers stay away from Git hooks and Orca, also while the settings are broken."""
+
+    project_with_a_key = Keys.project_with_a_key
+
+    def test_git_hooks_do_not_see_it(self):
+        project = self.project_with_a_key({"agent": "claude", "model": "m"})
+        script(project.root / ".git/hooks/post-merge",
+               'env | grep -ci "^deepseek_api_key=" > "$(git rev-parse --git-common-dir)/seen"\n')
+        project.start_version()
+        project.work("login", {"login.py": "L = 1\n"})
+        with self.environment(**{KEY: "placeholder"}):
+            self.done(project.veto("merge", "login"))
+        self.assertEqual((project.root / ".git/seen").read_text().strip(), "0")
+
+    def test_orca_does_not_see_it(self):
+        project = self.project_with_a_key({"agent": "claude", "model": "m"})
+        orca = self.tool(self.folder / "orca", "orca", ORCA_SEES)
+        with self.environment(**{KEY: "placeholder"}):
+            os.environ["ORCA_CLI_COMMAND"] = str(orca)
+            self.assertEqual(owner.read(SimpleNamespace(said=None, item="1"), project.root).words, "unseen")
+            self.assertIn('"unseen"', agents.orca(project.repo(), "bot", "item", "show").stdout)
+
+    def test_a_settings_file_that_cannot_be_read_still_keeps_its_keys_back(self):
+        project = self.project_with_a_key({"agent": "claude", "model": "m"})
+        path = project.root / ".shared_agent/config.toml"
+        text = path.read_text(encoding="utf-8") + '# api_key_env = "IN_A_COMMENT"\n'
+        path.write_text(text, encoding="utf-8")
+        self.assertEqual(config.key_names(project.root), {KEY.lower()})
+        path.write_text(text + "half = \n", encoding="utf-8")
+        self.assertIn(KEY.lower(), config.key_names(project.root))
+        with self.environment(**{KEY: "placeholder"}):
+            self.assertNotIn(KEY, project.repo().env)
+
+
+class Containment(Case):
+    """A run that is over leaves nothing of it behind."""
+
+    def test_a_program_that_takes_too_long_is_stopped_with_all_that_it_started(self):
+        folder = self.folder / "slow"
+        self.tool(folder, "slow", HANGS)
+        with self.environment(path=folder), self.assertRaises(subprocess.TimeoutExpired):
+            proc.captured(["slow"], cwd=self.folder, timeout=5)
+        self.assertStops(int((folder / "sleeper").read_text()))
+
+    def test_the_update_check_reads_crlf_and_leaves_nothing_running(self):
+        fakes = self.folder / "lists"
+        self.tool(fakes, "git", LEAVES_A_HELPER)
+        with self.environment(path=fakes):
+            self.assertEqual(updates._releases("https://example.invalid/veto.git"), [(9, 8, 7)])
+        self.assertStops(int((fakes / "helper").read_text()))
+
+    @unittest.skipUnless(WINDOWS, "job objects are Windows's")
+    def test_what_runs_a_test_cannot_start_a_program_outside_its_job(self):
+        process = proc.popen(proc.command_line([sys.executable, "-c", BREAKS_OUT]), contained=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = process.communicate(timeout=WAIT)
+        proc.kill_group(process)
+        self.assertEqual(out.strip(), b"refused", err)
+
+
+class Recovery(Case):
+    """The commands that veto prints for a Windows terminal."""
+
+    def moved_outside(self):
+        """(project, commit main stood at, commit it is at now) with main moved outside the door."""
+        project = self.project()
+        project.configure()
+        was = project.rev()
+        project.unguarded("commit", "--quiet", "--allow-empty", "-m", "outside")
+        return project, was, project.rev()
+
+    def test_the_way_back_is_one_line_that_git_runs_itself(self):
+        project, was, outside = self.moved_outside()
+        repo = project.repo()
+        with as_windows(status):
+            line = status._how_to_move_back(repo, door.Outside("", was, outside)).splitlines()[-1].strip()
+        self.assertTrue(line.startswith("git -C "), line)
+        done = subprocess.run(line, shell=True, cwd=self.folder, capture_output=True, text=True, errors="replace")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(project.rev(), was)
+
+    def test_the_way_back_works_where_git_tells_the_chain_where_the_repository_is(self):
+        project = self.project()  # Git does so for a submodule, say; main is checked out in another folder here
+        project.configure()
+        project.git("checkout", "--quiet", "-b", "side")
+        home = self.folder / "main there"
+        project.git("worktree", "add", "--quiet", home, "main")
+        was = project.rev()
+        project.write("new.txt", "outside\n", cwd=home)
+        project.git("add", "new.txt", cwd=home)
+        project.unguarded("commit", "--quiet", "-m", "outside", cwd=home)
+        with as_windows(status):
+            text = status._how_to_move_back(project.repo(), door.Outside("", was, project.rev()))
+        env = {**os.environ, "GIT_DIR": str(project.root / ".git")}
+        done = subprocess.run(text.splitlines()[-1].strip(), shell=True, cwd=self.folder, env=env,
+                              capture_output=True, text=True, errors="replace")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(project.rev(), was)
+        self.assertFalse((home / "new.txt").exists())
+        self.assertEqual(project.git("status", "--porcelain"), "")
+
+    @unittest.skipUnless(WINDOWS, "cmd.exe and Windows PowerShell")
+    def test_the_way_back_runs_as_printed_in_cmd_and_in_windows_powershell(self):
+        powershell = os.path.join(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0",
+                                  "powershell.exe")
+        for shell in ("cmd", "powershell"):
+            with self.subTest(shell):
+                project, was, outside = self.moved_outside()
+                out = self.done(project.veto("status"), code=2)
+                [line] = [line.strip() for line in out.splitlines() if line.strip().startswith("git -C ")]
+                if shell == "cmd":
+                    done = subprocess.run(line, shell=True, cwd=self.folder, capture_output=True)
+                else:  # as pasted: PowerShell reads a script file the same way
+                    pasted = self.folder / "pasted.ps1"
+                    pasted.write_text(line + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+                    done = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                           str(pasted)], cwd=self.folder, capture_output=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(project.rev(), was)
+
+    def test_the_hint_to_end_safe_mode_quotes_the_words_in_double_quotes(self):
+        self.assertIn(rb'--said \"<', panel.PAGE)
+
+
+class Finding(Case):
+    """What veto looks for, and finds or not."""
+
+    def test_a_python_that_runs_nothing_is_not_named_for_the_tests(self):
+        root, stand_ins = self.folder / "project", self.folder / "stand-ins"
+        root.mkdir()
+        stand_ins.mkdir()
+        (root / "pytest.ini").write_text("")
+        for name in ("python", "python3", "py"):
+            quiet(stand_ins, name)  # ends well and says nothing
+        trouble = []
+        with as_windows(install), self.environment(PATH=str(stand_ins)):
+            self.assertEqual(install._detect_tests(root, trouble), ([], []))
+        self.assertIn("no working Python test runner", trouble[0])
+
+    @unittest.skipUnless(WINDOWS, "PATHEXT is Windows's")
+    def test_a_program_named_by_its_file_needs_no_ending_in_pathext(self):
+        real = self.tool(self.folder / "tools", "veto-tool", "print('real')")
+        self.assertEqual(proc.which(str(real), {**os.environ, "PATHEXT": ".EXE"}), str(real))
 
 
 if __name__ == "__main__":

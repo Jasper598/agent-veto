@@ -1,6 +1,7 @@
 """Every call to Git, and the few facts about a repository that all commands share."""
 
 import contextlib
+import functools
 import os
 import re
 import subprocess
@@ -106,6 +107,9 @@ class Repo:
         if configured.returncode not in (0, 1):
             raise GitError(("config", "--get", "agent-veto.base"), configured.returncode, configured.stderr)
         self.base = configured.stdout.rstrip("\n") or None
+        # Neither Git's hooks nor anything they run is to see the keys of the advisers.
+        from vetolib import config  # imported here: config imports this module
+        self.env = osutil.without(self.env, config.named_key_variables(self))
 
     def _check_version(self):
         found = self.git("version")
@@ -133,8 +137,8 @@ class Repo:
         """
         options = {"input": osutil.encode(input)} if input is not None else {"stdin": subprocess.DEVNULL}
         env = {**self.env, **(env or {})}
-        done = subprocess.run(proc.command_line(["git", *args], env), cwd=cwd or self.root, capture_output=True,
-                              env=env, **options)
+        done = subprocess.run(proc.command_line(["git", *args], env, cwd or self.root, self.root),
+                              cwd=cwd or self.root, capture_output=True, env=env, **options)
         done.stdout, done.stderr = osutil.decode(done.stdout), osutil.decode(done.stderr)
         if not ok:
             return done
@@ -149,8 +153,8 @@ class Repo:
         Read it to the end inside the block. Raises GitError on leaving the block if Git failed.
         """
         with tempfile.TemporaryFile() as errors:
-            process = subprocess.Popen(proc.command_line(["git", *args], self.env), cwd=self.root, env=self.env,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+            process = subprocess.Popen(proc.command_line(["git", *args], self.env, self.root), cwd=self.root,
+                                       env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
             try:
                 yield process.stdout
             except BaseException:
@@ -171,13 +175,35 @@ class Repo:
         found = self.git("rev-parse", "-q", "--verify", name + "^{commit}", ok=False)
         return found.stdout.rstrip("\n") if found.returncode == 0 else None
 
+    @functools.cached_property
+    def ignorecase(self):
+        """True where names that differ only in the case of their letters are one file, also a branch: on
+        Windows, and where core.ignorecase says so, as Git sets it on such a file system."""
+        found = self.git("config", "--bool", "core.ignorecase", ok=False)
+        return osutil.WINDOWS or found.stdout.rstrip("\n") == "true"
+
     def branch_tip(self, name):
         """The commit of the local branch called exactly `name` ("login"), or None if there is none.
 
-        Nothing else stands in for a branch: not "x~1", not a tag, not "refs/heads/x".
+        Nothing else stands in for a branch: not "x~1", not a tag, not "refs/heads/x", and where the case of
+        letters does not count not "Login" either. Only the base branch is found however it is spelled.
         """
-        found = self.git("show-ref", "--verify", "--hash", "refs/heads/" + name, ok=False)
-        return found.stdout.rstrip("\n") if found.returncode == 0 else None
+        ref = "refs/heads/" + name
+        found = self.git("show-ref", "--verify", "--hash", ref, ok=False)
+        if found.returncode:
+            return None
+        if name != self.base and self.ignorecase and \
+                ref not in self.git("for-each-ref", "--format=%(refname)", ref).split("\n"):
+            return None  # found through the file of a branch that is spelled otherwise
+        return found.stdout.rstrip("\n")
+
+    def same_branch(self, spelled, branch):
+        """True if a worktree whose HEAD names `spelled` (or None) has `branch` checked out. Where the case of
+        letters does not count, "git checkout Login" leaves HEAD naming "Login" while the branch is "login"."""
+        if spelled == branch:
+            return spelled is not None
+        return (spelled is not None and branch is not None and self.ignorecase
+                and osutil.fold(spelled) == osutil.fold(branch) and self.branch_tip(spelled) is None)
 
     def is_ancestor(self, a, b):
         """True if commit `a` is `b` or one of its ancestors. Raises GitError if either is unknown."""
@@ -219,7 +245,10 @@ class Repo:
         """
         if self.base is None:
             return None
-        return next((w.path for w in self.worktrees() if w.branch == self.base), None)
+        worktrees = self.worktrees()
+        found = (next((w for w in worktrees if w.branch == self.base), None)
+                 or next((w for w in worktrees if self.same_branch(w.branch, self.base)), None))
+        return found and found.path
 
     def fast_forward(self, old, new):
         """Move the base branch from commit `old` forward to commit `new`.
@@ -243,6 +272,9 @@ class Repo:
         if not (home / ".git").exists():
             raise Attention("%s is checked out at %s, which is not there. Reconnect it, or remove "
                             "that worktree" % (self.base, home))
+        head = self.git("symbolic-ref", "-q", "HEAD", cwd=home, ok=False).stdout.rstrip("\n")
+        if head != ref and head.startswith("refs/heads/") and self.same_branch(head[11:], self.base):
+            self.git("symbolic-ref", "HEAD", ref, cwd=home)  # or the merge would write the branch as HEAD spells it
         self.git("-c", "core.quotePath=false", "merge", "--quiet", "--no-stat", "--ff-only", "--no-squash",
                  "--no-overwrite-ignore", "--no-autostash", new, cwd=home)
 
