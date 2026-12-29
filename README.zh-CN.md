@@ -8,6 +8,8 @@
 
 **手头有什么 AI 就用什么：** Claude、Codex（GPT）、Gemini、DeepSeek、智谱 GLM（智谱清言）、通义千问（Qwen）、Kimi、本机模型等等（[怎么接](#手头有什么-ai-就用什么)）。
 
+**Windows、macOS、Linux 三大系统，一份仓库通用：** 不用分版下载，Windows 上也不用装 WSL。装好 Git 2.29+（Windows 上用 Git for Windows）和 Python 3.11+，同一个 `skills/agent-veto` 目录会自己适配（[Windows 上怎么用](#windows-上怎么用)）。
+
 六条规矩：
 
 1. **一个 AI 当头，别的 AI 写代码。** 项目负责人 AI 写计划、派活、向你汇报；代码由别的 AI 写，各在自己单独的工作区里。
@@ -21,7 +23,7 @@ agent-veto 由三样东西组成：给负责人 AI 看的说明书（技能）�
 
 ## 最省事的装法和用法：对 AI 说一句话
 
-**需要：** Git 2.29+、Python 3.11+（不用装任何别的包）、macOS / Linux / WSL，再加至少一个能写代码的 AI 工具（装好并登录）：Claude Code（`claude`）、Codex（`codex`）、OpenCode（`opencode`），或 Orca 里开启的任意 AI。不在 Orca 里又想用别的工具，可以[在设置里写它的命令行](#手头有什么-ai-就用什么)。
+**需要：** Git 2.29+、Python 3.11+（不用装任何别的包）、Windows / macOS / Linux（Windows 上用 Git for Windows，不用装 WSL），再加至少一个能写代码的 AI 工具（装好并登录）：Claude Code（`claude`）、Codex（`codex`）、OpenCode（`opencode`），或 Orca 里开启的任意 AI。不在 Orca 里又想用别的工具，可以[在设置里写它的命令行](#手头有什么-ai-就用什么)。
 
 ### 方法一（首推）：在 Orca 里用，体验最完整，一条命令都不用敲
 
@@ -31,8 +33,9 @@ agent-veto 由三样东西组成：给负责人 AI 看的说明书（技能）�
 
 ```text
 帮我从 https://github.com/Jasper598/agent-veto 安装 skills/agent-veto 技能，
-并给当前项目运行 veto init，先把准备改的设置用大白话给我看一眼，
-等我点头再锁好主分支；以后你就按它的六条规矩当这个项目的负责人。
+并给当前项目运行 veto init（Windows 上用 python，macOS 和 Linux 上用 python3），
+先把准备改的设置用大白话给我看一眼，等我点头再锁好主分支；
+以后你就按它的六条规矩当这个项目的负责人。
 ```
 
 为什么首推 Orca：
@@ -48,9 +51,10 @@ agent-veto 由三样东西组成：给负责人 AI 看的说明书（技能）�
 
 ```text
 请把 https://github.com/Jasper598/agent-veto 里的 skills/agent-veto 复制到你的技能目录
-（例如 ~/.claude/skills/agent-veto、~/.agents/skills/agent-veto、~/.config/opencode/skills/agent-veto，
-Antigravity 是 ~/.gemini/config/skills/agent-veto），
-在当前项目运行 veto init 让我先看设置，我确认后再锁主分支；
+（例如 $HOME/.claude/skills/agent-veto，Windows 上是 %USERPROFILE%\.claude\skills\agent-veto；
+$HOME/.agents/skills/agent-veto、$HOME/.config/opencode/skills/agent-veto，
+Antigravity 是 $HOME/.gemini/config/skills/agent-veto），
+在当前项目运行 veto init（Windows 上用 python，macOS 和 Linux 上用 python3）让我先看设置，我确认后再锁主分支；
 以后我说“写计划”“请人看”“开工”“合入”“发版”时，你照 SKILL.md 自己运行 veto 命令。
 ```
 
@@ -66,7 +70,7 @@ Antigravity 是 ~/.gemini/config/skills/agent-veto），
 
 ## 可视化看板：`veto panel`
 
-对你的 AI 说一句 **“打开 agent-veto 看板”**，或者在下载的本仓库里运行 `python3 skills/agent-veto/scripts/veto.py -C <你的项目> panel`。浏览器里会打开一个页面，只由你自己的电脑提供（`127.0.0.1`），不用装任何东西。
+对你的 AI 说一句 **“打开 agent-veto 看板”**，或者在下载的本仓库里运行 `python3 skills/agent-veto/scripts/veto.py -C <你的项目> panel`（[Windows 上](#windows-上怎么用)把 `python3` 换成 `python`）。浏览器里会打开一个页面，只由你自己的电脑提供（`127.0.0.1`），不用装任何东西。
 
 - **一眼看清现状：** 主分支锁好没有、哪个版本开着、谁在排队、哪些分支被退回（连测试输出的末尾一起）、下一步做什么。安全模式或设置文件写坏了也照样打开，并告诉你哪里出了问题。
 - **点几下换 AI：** 挑选、调顺序或手填谁写代码、谁提意见。它列出你电脑上装好的工具，还备有 DeepSeek、智谱 GLM、千问、Kimi、OpenRouter 和本机 Ollama 的现成模板，并标明对应的密钥设没设好（从不显示密钥本身）。保存时只改写代码的、提意见的和意见语言：测试命令和门锁的其他设置原样保留（文件里的注释不保留）。下一个写代码任务就按新选择派。
@@ -123,7 +127,7 @@ api_base = "https://open.bigmodel.cn/api/paas/v4"
 api_key_env = "ZHIPUAI_API_KEY"
 ```
 
-**你自己的命令行，** 本机模型（Ollama）当备用。把 `my-agent` 换成你自己的命令。提意见的命令在项目的临时副本里、用你的权限运行：从标准输入读问题，把回答打印出来（或写进 `$VETO_OUTPUT_FILE` 指的文件）。写代码的命令由负责人 AI 在写代码的工作区里运行，任务从标准输入给它。用命令或接口提意见的，在 Orca 里也由你的电脑直接问。
+**你自己的命令行，** 本机模型（Ollama）当备用。把 `my-agent` 换成你自己的命令。提意见的命令在项目的临时副本里、用你的权限运行：从标准输入读问题，把回答打印出来（或写进 `$VETO_OUTPUT_FILE` 指的文件，[Windows 上](#windows-上怎么用)写作 `%VETO_OUTPUT_FILE%`）。写代码的命令由负责人 AI 在写代码的工作区里运行，任务从标准输入给它。用命令或接口提意见的，在 Orca 里也由你的电脑直接问。
 
 ```toml
 [[writers]]
@@ -174,9 +178,58 @@ effort = "high"
 
 上面的模型名是 `veto init` 默认写的；你的命令行工具里没有，就换一个它有的。
 
+## Windows 上怎么用
+
+同一份仓库在原生 Windows 的 PowerShell 或 CMD 里直接能用：不用装 WSL，也不用另外下载别的版本；这些事你的 AI 都能替你做。和 macOS、Linux 不一样的地方：
+
+- **Python 的命令是 `python`**（或 `py`）。`python3` 常常没有，或者只是 Microsoft Store 的占位程序，跑不了任何 Python。
+- **路径用双引号括起来。** PowerShell、CMD 和 macOS、Linux 的终端都认。
+- **`setup`、`test` 和你写的 `command` 由 `cmd.exe` 运行。** 变量写成 `%VETO_PROMPT_FILE%` 并加引号，因为路径里可能有空格。项目里的 PowerShell 脚本这样调用：`command = "powershell -NoProfile -File review.ps1"`，脚本里的变量是 `$env:VETO_PROMPT_FILE`；Windows 不让运行脚本时加 `-ExecutionPolicy Bypass`。
+- **从 WSL 或 Linux 搬过来的项目**保留原来的设置：`.shared_agent/config.toml` 的 `setup` 或 `test` 里写着 `python3` 的，改成 `python`。
+
+**提意见接口的 API 密钥：** PowerShell 里用 `$env:DEEPSEEK_API_KEY = "..."`，CMD 里用 `set "DEEPSEEK_API_KEY=..."`，只在当前窗口有效。`setx DEEPSEEK_API_KEY "..."` 对以后新开的窗口一直有效：新开一个终端，并重启你的 AI 工具或 Orca。
+
+### 在 PowerShell 里手工安装
+
+<!-- windows: clone -->
+```powershell
+git clone https://github.com/Jasper598/agent-veto.git "$env:USERPROFILE\agent-veto"
+```
+
+想让你的 AI 当负责人，就把技能复制到它的技能目录里。下面是 Claude Code 的；Codex 用 `.agents\skills`，Antigravity 用 `.gemini\config\skills`，OpenCode 用 `.config\opencode\skills`。
+
+<!-- windows: copy -->
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
+Copy-Item -Recurse -Force "$env:USERPROFILE\agent-veto\skills\agent-veto" "$env:USERPROFILE\.claude\skills"
+```
+
+设置短名字 `veto`（想长期用，就把那一行写进 PowerShell 的 `$PROFILE`）：
+
+<!-- windows: helper -->
+```powershell
+function veto { python "$env:USERPROFILE\agent-veto\skills\agent-veto\scripts\veto.py" @args }
+python --version
+git --version
+```
+
+以后更新 veto：`git -C "$env:USERPROFILE\agent-veto" pull`，再复制一次技能，然后在每个项目里运行 `veto init --yes`。
+
+然后用 `cd` 进到你的项目文件夹，看清 `veto init` 打算怎么做，再锁 `main` 并试一下锁。这个提交必须被拒绝，提示以 `agent-veto:` 开头。
+
+<!-- windows: lock -->
+```powershell
+veto init
+veto init --yes
+git commit --allow-empty -m "try the lock"
+veto status
+```
+
+打开看板：在那个文件夹里运行 `veto panel`；没设短名字时，在下载的本仓库里运行 `python skills/agent-veto/scripts/veto.py -C "<你的项目>" panel`。`Ctrl+C` 关闭。
+
 ## 自己放行、安全模式与卸载
 
-平时直接告诉负责人 AI 就行。下面的命令用短名字 `veto`，它在[手工命令行演练](#手工命令行演练与命令参考)里设置。
+平时直接告诉负责人 AI 就行。下面的命令用短名字 `veto`，它在[手工命令行演练](#手工命令行演练与命令参考)里设置（PowerShell 见 [Windows 上怎么用](#windows-上怎么用)，这些行照样能用）。
 
 ### 放行你自己的改动
 
@@ -216,7 +269,7 @@ veto allow --outside --said "主分支上那几个提交是我的，留下"
 
 ### 安全模式
 
-改东西的时候如果碰到没料到的错误，veto 会关门并告诉你。在你结束安全模式之前，主分支一步都不动，有放行条也不行。`veto panel` 照样能打开，`veto status` 会说明出了什么事、主分支停在哪、有没有新版本的 veto。查新版本时，它只向 `https://github.com/Jasper598/agent-veto.git` 列一下版本标签，不发送你项目的任何内容（把环境变量 `AGENT_VETO_RELEASES_URL` 设为空字符串可关掉这项检查）。详细记录只留在你电脑上。
+改东西的时候如果碰到没料到的错误，veto 会关门并告诉你。在你结束安全模式之前，主分支一步都不动，有放行条也不行。`veto panel` 照样能打开，`veto status` 会说明出了什么事、主分支停在哪、有没有新版本的 veto。查新版本时，它只向 `https://github.com/Jasper598/agent-veto.git` 列一下版本标签，不发送你项目的任何内容（把环境变量 `AGENT_VETO_RELEASES_URL` 设为空字符串可关掉这项检查，Windows 上设为一个空格）。详细记录只留在你电脑上。
 
 有新版本就先更新。然后只在主人发话后退出：
 
@@ -247,6 +300,8 @@ git status --short
 rm -rf .shared_agent
 ```
 
+PowerShell 里：`Remove-Item -Recurse -Force .shared_agent`。
+
 或者留着，但让 Git 继续忽略它：
 
 <!-- walkthrough: keep -->
@@ -256,6 +311,14 @@ git status
 ```
 
 `git status` 里不应再出现 `.shared_agent/`：运行 `git add` 之前先确认这一点。即使那个文件末尾没有换行，新加的这一条也单独成行；在链接工作树里运行，找到的也是同一个文件。
+
+PowerShell 里，在项目的主文件夹中运行：
+
+<!-- windows: keep -->
+```powershell
+Add-Content .git\info\exclude "`n.shared_agent/"
+git status
+```
 
 ### 最后手段：彻底撤掉门锁
 
@@ -270,7 +333,7 @@ git config --unset agent-veto.base
 
 ## 手工命令行演练与命令参考
 
-让 AI 代劳的话，这部分什么都不用做。想看清底下发生了什么，或者想在普通终端里亲手运行，才需要看。
+让 AI 代劳的话，这部分什么都不用做。想看清底下发生了什么，或者想在普通终端里亲手运行，才需要看。这份演练是按 macOS 和 Linux 的终端写的；Windows 见 [Windows 上怎么用](#windows-上怎么用)。
 
 <details>
 <summary><b>手工逐步演练：从空文件夹到发布一个版本</b>（点开查看）</summary>
@@ -628,7 +691,7 @@ veto release v0.2.0 --item 13
 
 ## 开发
 
-`python3 tests/run.py` 运行全部测试：用真的 Git 和真的钩子，AI 命令行工具用替身，不调用任何模型。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+`python3 tests/run.py`（Windows 上 `python tests/run.py`）运行全部测试：用真的 Git 和真的钩子，AI 命令行工具用替身，不调用任何模型。GitHub Actions 在 Linux、macOS 和 Windows 上运行它们。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 

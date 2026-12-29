@@ -11,6 +11,10 @@ project. You say what you want in plain words, the AIs do the work, and only wor
 **Use whatever AI you have:** Claude, Codex (GPT), Gemini, DeepSeek, Zhipu GLM, Qwen, Kimi, models on your
 own computer and more ([how](#use-any-ai-you-have)).
 
+**Windows, macOS and Linux from one repository:** there is no separate Windows build and no need for WSL.
+With Git 2.29+ (Git for Windows on Windows) and Python 3.11+, the very same `skills/agent-veto` folder
+adapts by itself ([on Windows](#on-windows)).
+
 The six rules:
 
 1. **One AI leads, others write.** Your lead AI plans, hands out the work and reports to you. Other AIs
@@ -34,10 +38,10 @@ so and makes writing them the first version.
 
 ## Easiest way to install and use it: tell your AI in one sentence
 
-**You need:** Git 2.29+, Python 3.11+ (no other packages), macOS, Linux or WSL, and at least one AI coding
-tool that can write code, installed and signed in: Claude Code (`claude`), Codex (`codex`), OpenCode
-(`opencode`) or any agent turned on in Orca. Another tool outside Orca works through
-[its command line in the settings](#use-any-ai-you-have).
+**You need:** Git 2.29+, Python 3.11+ (no other packages), Windows, macOS or Linux (on Windows: Git for
+Windows, no WSL), and at least one AI coding tool that can write code, installed and signed in: Claude Code
+(`claude`), Codex (`codex`), OpenCode (`opencode`) or any agent turned on in Orca. Another tool outside Orca
+works through [its command line in the settings](#use-any-ai-you-have).
 
 ### Way 1 (recommended): in Orca, the best experience, with no terminal commands
 
@@ -47,8 +51,9 @@ tool that can write code, installed and signed in: Claude Code (`claude`), Codex
 
 ```text
 Install skills/agent-veto from https://github.com/Jasper598/agent-veto
-and run veto init on this project; explain the proposed settings to me in plain words first,
-lock the main branch once I approve, and manage this project by its six rules from now on.
+and run veto init on this project (with python on Windows, python3 on macOS and Linux);
+explain the proposed settings to me in plain words first, lock the main branch once I approve,
+and manage this project by its six rules from now on.
 ```
 
 Why Orca:
@@ -67,11 +72,13 @@ Why Orca:
 Open your project in the tool you use and paste this:
 
 ```text
-Copy skills/agent-veto from https://github.com/Jasper598/agent-veto into your skills folder
-(such as ~/.claude/skills/agent-veto, ~/.agents/skills/agent-veto, ~/.config/opencode/skills/agent-veto
-or, for Antigravity, ~/.gemini/config/skills/agent-veto), run veto init on this project to preview the
-settings, lock main only after I confirm, and from then on follow its SKILL.md and run the veto commands
-yourself whenever I say "write the plan", "ask for a review", "start", "merge" or "release".
+Copy skills/agent-veto from https://github.com/Jasper598/agent-veto into your skills folder (such as
+$HOME/.claude/skills/agent-veto, or %USERPROFILE%\.claude\skills\agent-veto on Windows,
+$HOME/.agents/skills/agent-veto, $HOME/.config/opencode/skills/agent-veto or, for Antigravity,
+$HOME/.gemini/config/skills/agent-veto), run veto init on this project (with python on Windows,
+python3 on macOS and Linux) to preview the settings, lock main only after I confirm, and from then on
+follow its SKILL.md and run the veto commands yourself whenever I say "write the plan",
+"ask for a review", "start", "merge" or "release".
 ```
 
 Without Orca the rules are the same: your AI asks you in the chat and passes your exact words on.
@@ -89,8 +96,9 @@ Once installed, you never have to type `veto` commands:
 ## Your dashboard: `veto panel`
 
 Tell your AI **"Open the agent-veto panel"**, or run
-`python3 skills/agent-veto/scripts/veto.py -C <your project> panel` from a clone of this repository. A page
-opens in your browser, served by your own computer only (`127.0.0.1`), with nothing to install.
+`python3 skills/agent-veto/scripts/veto.py -C <your project> panel` from a clone of this repository (with
+`python` in place of `python3` [on Windows](#on-windows)). A page opens in your browser, served by your own
+computer only (`127.0.0.1`), with nothing to install.
 
 - **See where things stand:** whether `main` is locked, which version is open, what is waiting, which
   branches were sent back (with the end of their test output) and what to do next. It opens even in safe
@@ -167,8 +175,9 @@ api_key_env = "ZHIPUAI_API_KEY"
 **Your own command,** with a model on your own computer (Ollama) as the backup reviewer. Put your command in
 place of `my-agent`. A reviewing command runs in a throwaway copy of your project, with your permissions:
 it reads the question on standard input and prints its answer (or writes it to the file that
-`$VETO_OUTPUT_FILE` names). A writing command is run by your lead AI in the writer's workspace, with the
-task on standard input. Commands and APIs are asked from your computer, also inside Orca.
+`$VETO_OUTPUT_FILE` names, `%VETO_OUTPUT_FILE%` [on Windows](#on-windows)). A writing command is run by
+your lead AI in the writer's workspace, with the task on standard input. Commands and APIs are asked from
+your computer, also inside Orca.
 
 ```toml
 [[writers]]
@@ -227,10 +236,73 @@ effort = "high"
 These are the model names that `veto init` writes by default; if your CLI does not offer one, put in one
 that it does.
 
+## On Windows
+
+The same repository runs natively in PowerShell or CMD, with no WSL and no separate download, and your AI
+can do all of this for you. What differs from macOS and Linux:
+
+- **Python is `python`** (or `py`). `python3` is often missing, or only a Microsoft Store placeholder that
+  runs no Python.
+- **Put paths in double quotes.** PowerShell, CMD and the macOS and Linux shells all take them.
+- **`setup`, `test` and your `command` lines run under `cmd.exe`.** Variables are written `%VETO_PROMPT_FILE%`,
+  in quotes, as the path may hold spaces. For a PowerShell script in your project, use
+  `command = "powershell -NoProfile -File review.ps1"`; in the script the variable is `$env:VETO_PROMPT_FILE`.
+  Add `-ExecutionPolicy Bypass` if Windows refuses to run scripts.
+- **A project moved from WSL or Linux** keeps its settings: where `setup` or `test` in
+  `.shared_agent/config.toml` say `python3`, write `python`.
+
+**API keys** for a reviewer that is asked over an API: `$env:DEEPSEEK_API_KEY = "..."` in PowerShell, or
+`set "DEEPSEEK_API_KEY=..."` in CMD, lasts as long as that window. `setx DEEPSEEK_API_KEY "..."` keeps it for
+new windows; open a new one, and restart your AI tool or Orca.
+
+### Install by hand in PowerShell
+
+<!-- windows: clone -->
+```powershell
+git clone https://github.com/Jasper598/agent-veto.git "$env:USERPROFILE\agent-veto"
+```
+
+So that your AI can act as the lead, copy the skill into its skills folder. This is Claude Code's; for Codex
+use `.agents\skills`, for Antigravity `.gemini\config\skills`, for OpenCode `.config\opencode\skills`.
+
+<!-- windows: copy -->
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
+Copy-Item -Recurse -Force "$env:USERPROFILE\agent-veto\skills\agent-veto" "$env:USERPROFILE\.claude\skills"
+```
+
+Set up the short name `veto` (add the line to your PowerShell `$PROFILE` to keep it):
+
+<!-- windows: helper -->
+```powershell
+function veto { python "$env:USERPROFILE\agent-veto\skills\agent-veto\scripts\veto.py" @args }
+python --version
+git --version
+```
+
+To update veto later: `git -C "$env:USERPROFILE\agent-veto" pull`, copy the skill again, and run
+`veto init --yes` in each project.
+
+Then go to your project's folder with `cd`, read what `veto init` proposes, lock `main` and try the lock. The
+commit must be refused by a line that starts with `agent-veto:`.
+
+<!-- windows: lock -->
+```powershell
+veto init
+veto init --yes
+git commit --allow-empty -m "try the lock"
+veto status
+```
+
+For the dashboard, run `veto panel` in that folder, or, without the short name,
+`python skills/agent-veto/scripts/veto.py -C "<your project>" panel` from a clone of this repository.
+`Ctrl+C` stops it.
+
 ## Your own changes, safe mode and uninstalling
 
 In daily use you just tell your lead AI. The commands below use the short name `veto`, which is set up in
-the [manual walkthrough](#manual-walkthrough-and-command-reference).
+the [manual walkthrough](#manual-walkthrough-and-command-reference) (for PowerShell, in
+[On Windows](#on-windows); the same lines work there).
 
 ### Letting in your own work
 
@@ -283,8 +355,8 @@ does not move, not even with an approval, until you end safe mode. `veto panel` 
 `veto status` says what happened, where `main` stands and whether there is a newer veto. For that, it
 lists the version tags of
 `https://github.com/Jasper598/agent-veto.git` and sends nothing about your project (set
-`AGENT_VETO_RELEASES_URL` to an empty string to switch the check off). The details stay in a log on your
-computer.
+`AGENT_VETO_RELEASES_URL` to an empty string, on Windows to a single space, to switch the check off). The
+details stay in a log on your computer.
 
 If there is a newer veto, update first. Then, on your word only:
 
@@ -321,6 +393,8 @@ Delete it:
 rm -rf .shared_agent
 ```
 
+In PowerShell: `Remove-Item -Recurse -Force .shared_agent`.
+
 Or keep it, hidden from Git:
 
 <!-- walkthrough: keep -->
@@ -332,6 +406,14 @@ git status
 `git status` must not list `.shared_agent/`: check that before you run `git add`. The entry gets a line of
 its own even if the file does not end with a new line, and from a linked worktree the command finds the
 same file.
+
+In PowerShell, in the project's main folder:
+
+<!-- windows: keep -->
+```powershell
+Add-Content .git\info\exclude "`n.shared_agent/"
+git status
+```
 
 ### Last resort: switching the lock off
 
@@ -351,7 +433,8 @@ meantime are reported as coming from outside the door: claim them with `veto all
 ## Manual walkthrough and command reference
 
 Nothing here is needed if your AI does the work. It is for reading what happens underneath, or for running
-it yourself in a plain terminal.
+it yourself in a plain terminal. The tutorial is written for the macOS and Linux shell; for Windows see
+[On Windows](#on-windows).
 
 <details>
 <summary><b>Step by step in a terminal: from an empty folder to a released version</b> (click to open)</summary>
@@ -761,8 +844,9 @@ fast-forward to commits that remote already has.
 
 ## Development
 
-`python3 tests/run.py` runs all tests: real Git and the real hook, stand-in AI CLIs, no model calls.
-Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+`python3 tests/run.py` (`python tests/run.py` on Windows) runs all tests: real Git and the real hook,
+stand-in AI CLIs, no model calls. GitHub Actions runs them on Linux, macOS and Windows. Changes are listed
+in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
