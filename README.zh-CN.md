@@ -1,0 +1,511 @@
+# agent-veto
+
+[English](README.md)
+
+让 AI 写代码，同时不让它没测过的东西混进主分支（`main`）。
+
+agent-veto 是一套让 AI 代理帮你写代码的办法，由三样东西组成：一份给负责人 AI 看的说明书（技能）、
+一个叫 `veto` 的小 Python 脚本，和一个 Git 钩子。负责人 AI 安排和派活，别的 AI 写代码，只有通过
+你的测试的改动（或你亲口放行的）才能进主分支，每个版本请一个新开的 AI 提两次意见，最后由你这个项目主人
+拍板。你不需要看懂代码。
+
+它只在你自己的电脑上运行：没有服务器，没有后台服务，`veto` 从不推送、发布或部署任何东西。
+
+## 六条规矩
+
+| # | 规矩 | 靠什么做到 |
+|---|------|-----------|
+| 1 | **主分支锁着**（不叫 `main` 的主分支也一样）。它只能向前走到 veto 批准过的提交（批准的是“从现在这一稿走到那一稿”）。直接 `git commit`、`git merge`、回退、删除，一律拒绝。 | Git 的 `reference-transaction` 钩子 |
+| 2 | **改动成批测过才进门。** 写完的分支先查密码，再合在一起测一次；没过就对半找出是哪个分支弄坏的，退回它，其余能过的照常进门。 | `veto merge` |
+| 3 | **每个版本请一个新开的 AI 看两次：** 开工前看计划，发版前看代码。它没看过作者的任何聊天，也没有否决权。 | `veto look`；意见没到，`veto start` 和 `veto release` 就不往下走（除非你说不用看） |
+| 4 | **改哪几条由你定。** 负责人把每一条意见用大白话告诉你，只改你勾的。 | 负责人照着 [SKILL.md](skills/agent-veto/SKILL.md) 做 |
+| 5 | **开工和发版都要你点头。** `veto release` 先把这一版的底细列给你看，你看过那张单子点了头，它才打标签。 | `veto start`、`veto release` |
+| 6 | **veto 自己出了意外，就把门关死。** 碰到没料到的错误就进安全模式：你没发话，什么都进不了主分支。 | `veto` 和钩子 |
+
+如果你主动设了 `git config agent-veto.trustRemote refs/remotes/origin/main`，主分支也可以快进到那个
+远端已经有的提交。
+
+**谁干什么。** 拍板的是你。*负责人*（装了技能的那个 AI 聊天）写计划、派活、运行 `veto`、汇报，但
+自己不写代码。*写代码的 AI* 各在自己的 Git 工作树里写。*提意见的 AI* 每次新开一个。
+
+**它不是什么。** 不是沙盒（测试会用你的权限运行 AI 写的代码），不是持续集成服务器，也不会比你的测试
+更可靠。
+
+## 需要什么
+
+- Git 2.29 或更新。
+- Python 3.11 或更新。agent-veto 只用标准库，不需要任何 pip 或 npm 包。
+- `claude`（Claude Code）和 `codex`（Codex CLI）至少装一个，并登录好。
+- macOS、Linux 或 WSL。
+- 可选：Orca，可以在侧边栏里看到写代码和提意见的工作区。
+
+## 安装
+
+```bash
+git clone https://github.com/Jasper598/agent-veto.git ~/agent-veto
+```
+
+想让你的 AI 当负责人，就把技能复制到它的技能目录里。
+
+Claude Code：
+
+```bash
+mkdir -p ~/.claude/skills && cp -R ~/agent-veto/skills/agent-veto ~/.claude/skills/
+```
+
+Codex CLI：
+
+```bash
+mkdir -p ~/.agents/skills && cp -R ~/agent-veto/skills/agent-veto ~/.agents/skills/
+```
+
+这个工具的完整用法是 `python3 <技能目录>/agent-veto/scripts/veto.py -C <仓库> <命令>`。下面统一用一个
+短名字。把这段贴进终端（想长期用，就写进 `~/.bashrc` 或 `~/.zshrc`）：
+
+<!-- walkthrough: helper -->
+```bash
+veto() { python3 "$HOME/agent-veto/skills/agent-veto/scripts/veto.py" "$@"; }
+python3 --version
+git --version
+```
+
+以后更新 veto：`git -C ~/agent-veto pull`，再复制一次技能，然后在每个项目里运行 `veto init --yes`。
+
+不带 `-C` 时，veto 处理你当前所在的仓库。在别处就指明仓库：`veto -C ~/demo status`。
+
+## 快速上手：从空文件夹到发布一个版本
+
+下面由你亲手走完一版，每一步都看得见。平时这些命令由负责人 AI 替你运行。把代码块按顺序一段一段贴进
+同一个终端。
+
+### 1. 建一个带首次提交的项目
+
+`veto init` 需要一个至少有一次提交的分支。下面做一个很小的 Python 计算器，带一个测试。
+
+<!-- walkthrough: project -->
+```bash
+mkdir demo && cd demo
+git init -b main
+git config user.name || git config user.name "Demo Owner"
+git config user.email || git config user.email "owner@example.com"
+printf 'def add(a, b):\n    return a + b\n' > calc.py
+cat > test_calc.py <<'EOF'
+import unittest
+
+from calc import add
+
+
+class AddTest(unittest.TestCase):
+    def test_add(self):
+        self.assertEqual(add(2, 3), 5)
+EOF
+printf '__pycache__/\n' > .gitignore
+git add -A
+git commit -m "第一次提交：add() 和它的测试"
+```
+
+### 2. 先看清单，再锁门
+
+<!-- walkthrough: preview -->
+```bash
+veto init
+```
+
+这一步什么都不改，只列出：要保护哪个分支、找到的测试命令、准备写进 `.shared_agent/config.toml` 的
+设置，以及还要改动的地方。它认得 npm、pnpm、Yarn、Bun 项目，pytest、Cargo、Go 和 `make test` 的测试
+命令。这个演示用的是最普通的 `unittest`，所以设置要自己写。**下面两段只贴一段**，你有哪个命令行工具就
+贴哪个（两个都有就随便选一个）。
+
+只有 Claude：
+
+<!-- walkthrough: config claude -->
+```bash
+mkdir -p .shared_agent
+cat > .shared_agent/config.toml <<'EOF'
+base = "main"
+setup = []
+test = ["python3 -B -m unittest -q"]
+test_minutes = 10
+language = "Simplified Chinese"
+
+[[writers]]
+agent = "claude"
+model = "claude-sonnet-5-6"
+effort = "high"
+
+[[advisers]]
+agent = "claude"
+model = "claude-opus-5-6"
+effort = "high"
+EOF
+```
+
+只有 Codex：
+
+<!-- walkthrough: config codex -->
+```bash
+mkdir -p .shared_agent
+cat > .shared_agent/config.toml <<'EOF'
+base = "main"
+setup = []
+test = ["python3 -B -m unittest -q"]
+test_minutes = 10
+language = "Simplified Chinese"
+
+[[writers]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+
+[[advisers]]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+EOF
+```
+
+**只买了一家会员就够了。** 每个提意见的 AI 都是全新开的会话：它没看过谁做计划、谁写代码的聊天，只拿到
+脚本拼好的材料（计划，或者改动和相关事实），读的也是项目的一份临时副本。所以写代码的和提意见的即使是
+同一家公司、同一个模型，也照样管用。上面的模型名是 `veto init` 默认写的；你的命令行工具里没有，就换
+一个它有的。
+
+然后安装：
+
+<!-- walkthrough: install -->
+```bash
+veto init --yes
+```
+
+最后应当出现 `door: locked`。任何受 Git 管理的文件都不会改：设置放在 `.shared_agent/`；在
+`.git/info/exclude` 里加两行，把 `.shared_agent/` 和 `.worktrees/` 藏起来；装上钩子；设
+`git config agent-veto.base`；记录放在 `.git/agent-veto/`。原来就有的 `reference-transaction` 钩子会
+改名保留，照样先执行。
+
+### 3. 试锁，验测试
+
+试着直接往主分支提交。空提交不改任何文件，所以什么都不会留下。
+
+<!-- walkthrough: lock -->
+```bash
+git commit --allow-empty -m "try the lock" || echo "被拒绝了：主分支锁着"
+git status --short
+```
+
+你应当看到一行以 `agent-veto:` 开头的提示，接着是“被拒绝了：主分支锁着”，并且 `git status` 什么都不
+输出。如果提交居然成功了，说明门没锁上：运行 `veto status`。
+
+然后确认测试是真的在测。一个什么都没测却报“通过”的测试命令，会让小改动等于没人看，veto 发现不了。
+在一个用完就删的工作树里故意改坏代码，看着测试失败：
+
+<!-- walkthrough: tests -->
+```bash
+git worktree add --detach ../demo-check main
+cd ../demo-check
+printf 'def add(a, b):\n    return a - b\n' > calc.py
+python3 -B -m unittest -q || echo "很好：改坏了代码，测试能发现"
+cd ../demo
+git worktree remove --force ../demo-check
+```
+
+> 项目的钩子是按工作树分开的（`core.hooksPath` 是相对路径，例如用了 husky）时，新开链接工作树以后，
+> 或者你怀疑有人绕过钩子运行过 Git，先运行 `veto status`：它会补上缺失的钩子，并把主分支和记录核对
+> 一遍。
+
+### 4. 写计划、听意见、开工
+
+`veto status` 会告诉你下一步做什么。写好这一版的计划，再请一个新开的 AI 看一遍：
+
+<!-- walkthrough: plan -->
+```bash
+veto status
+mkdir -p .shared_agent/plans
+cat > .shared_agent/plans/v0.1.0.md <<'EOF'
+# v0.1.0：计算器学会减法
+
+- 你能得到什么：在 add(a, b) 旁边多一个 sub(a, b)。
+- 任务（分支 subtract）：在 calc.py 里加 sub()，在 test_sub.py 里加测试。
+- 会改变的现有行为：没有。
+- 怎么算做好：全部测试通过。
+- 这一版不做：别的都不做。
+EOF
+veto look plan v0.1.0
+cat .shared_agent/looks/v0.1.0/plan-1.md
+```
+
+veto 会在项目的临时副本里运行你的命令行工具，并等它回答（最长一小时）。回答一字不改地存下来。读完，
+按你的决定改计划，然后点头：
+
+<!-- walkthrough: start -->
+```bash
+veto start v0.1.0 --said "可以，开工 v0.1.0"
+```
+
+`--said` 后面是你的原话，veto 会原样记进记录。
+
+### 5. 写代码的在分支上干活，veto 放进门
+
+写代码的 AI 在自己的工作树里写。这里由你手动改；平时的做法是在那个文件夹里打开 `claude` 或
+`codex`，把任务交给它，任务末尾附上 [SKILL.md](skills/agent-veto/SKILL.md) 里给写代码者的规矩。
+
+<!-- walkthrough: merge -->
+```bash
+git worktree add -b subtract ../demo-subtract main
+cd ../demo-subtract
+printf '\n\ndef sub(a, b):\n    return a - b\n' >> calc.py
+cat > test_sub.py <<'EOF'
+import unittest
+
+from calc import sub
+
+
+class SubTest(unittest.TestCase):
+    def test_sub(self):
+        self.assertEqual(sub(5, 3), 2)
+EOF
+git add -A
+git commit -m "计算器会做减法了"
+cd ../demo
+veto merge subtract
+```
+
+`veto merge` 测完这一批，回答 `subtract: in`（进门了）。几个写完的分支可以一次交：
+`veto merge <分支> <分支>`。没过的分支会被退回，并附上原因和测试日志：让写它的 AI 修好并提交，再运行
+`veto merge <分支>`。
+
+### 6. 你自己顺手改一处
+
+自己在主分支上改点东西，不经测试放进门：
+
+<!-- walkthrough: allow -->
+```bash
+printf '\n# 一个很小的计算器。\n' >> calc.py
+veto allow --said "把我在 calc.py 里加的注释放进去"
+```
+
+### 7. 看代码，然后发版
+
+<!-- walkthrough: review -->
+```bash
+veto look code v0.1.0
+cat .shared_agent/looks/v0.1.0/code-1.md
+veto release v0.1.0
+```
+
+不带你的回答时，`veto release` 只列单子、不打标签：测试结果、看完代码以后又进来的东西、没测就进来的
+东西（你的那行注释）、退回后一直没修的。因为注释没测过，它会先在主分支上跑一遍完整测试。看过单子，
+再点头：
+
+<!-- walkthrough: release -->
+```bash
+veto release v0.1.0 --said "可以，发布 v0.1.0"
+git tag -l -n5
+```
+
+带说明的标签 `v0.1.0` 就是这次发布。推送和部署仍由你自己来。删掉写代码用的工作树：
+
+<!-- walkthrough: cleanup -->
+```bash
+git worktree remove ../demo-subtract
+git branch -d subtract
+```
+
+想把演示项目里的 veto 再卸掉，见下面的[卸载](#卸载)。
+
+## 普通终端和 Orca 两种用法
+
+两种用法的命令和门锁完全一样。
+
+**普通终端（没有 Orca）。** 命令由你或负责人 AI 运行；写代码的是任意 AI 会话，各在自己的工作树里；
+`veto look` 自己运行提意见的 AI 并等它回答；你的决定用 `--said '<你的原话>'` 传进去。
+
+**在 Orca 里。**
+
+1. 打开 Settings → Experimental → Orchestration。
+2. 把项目加进 Orca：`orca repo add --path "$PWD"`，或在应用里添加。
+3. 对装了技能的 AI 说你要什么，例如“在这里装好 agent-veto，然后写 v0.1.0 的计划”。
+
+之后负责人照同样的步骤做，用 Orca 自己的工具：
+
+- 每个写代码的 AI 在侧边栏有自己的工作区；退回的改动交回同一个聊天。
+- `veto look` 给每个提意见的 AI 单独开一个侧边栏工作区，开好就返回；意见到了 Orca 会叫醒负责人。如果
+  Orca 不认识这个仓库，veto 会说明并改在终端里运行。
+- 负责人用事项问你，你在事项里回答，负责人用 `--item <编号>` 传进去，veto 从 Orca 里读你的原话。一个
+  回答只能用一次。
+- `veto status` 会打印收掉已完成的提意见工作区的 `orca worktree rm` 命令。
+
+下一版的例子（假设有一个叫 `multiply` 的分支）：
+
+```bash
+veto look plan v0.2.0 --name "v0.2.0 计划的意见"
+veto start v0.2.0 --item 12
+veto look code v0.2.0 --feature '乘法=multiply'
+veto release v0.2.0
+veto release v0.2.0 --item 13
+```
+
+带 `--feature` 时，每个功能由一个 AI 单独看；每个进了门的分支都要归到某个功能里。提意见的 AI 失败了
+（没额度、出错）或一小时还没回答，运行 `veto look plan <版本> --next` 或
+`veto look code <版本> --next`：换设置里的下一个 AI，只问还没答的部分。只有你决定不用看时，才给
+`veto start` 或 `veto release` 加 `--no-look`。
+
+## 设置
+
+`.shared_agent/config.toml`（`veto init` 按它找到的情况写出）：
+
+| 设置项 | 意思 |
+|--------|------|
+| `base` | 门要保护的分支 |
+| `setup` | 在全新检出里先运行的命令，例如 `["npm ci"]`（可省） |
+| `test` | 完整测试命令；写 `[]` 时，每一次进门都记为“没测过” |
+| `test_minutes` | 一次完整测试的时间上限（分钟） |
+| `language` | 提意见用什么语言写 |
+| `writers`、`advisers` | 一张或几张表，每张写 `agent`（`claude` 或 `codex`）、`model`、`effort`；负责人用第一个 writer，adviser 按顺序换 |
+| `secrets_ok` | 允许放假密钥的测试文件（可省） |
+| `generated` | 看代码时跳过的文件（可省） |
+
+两个命令行工具都装了时，`veto init` 默认让 `claude` 写代码、两家都提意见。如果你只买了其中一家，就用
+快速上手第 2 步里对应的那段设置。
+
+## 自己放行、安全模式与卸载
+
+### 放行你自己的改动
+
+门对你也是锁着的。你说一声，自己的改动就能进门：
+
+```bash
+veto allow --said "把我改的放进去"
+veto allow subtract --said "subtract 分支不测也放进去"
+veto allow --outside --said "主分支上那几个提交是我的，留下"
+```
+
+- 不写分支：放主分支检出里还没提交的改动。`git add` 过的就只放这些；什么都没 `add`，就放所有改过和
+  删掉的已跟踪文件。新文件只列出来，要进的先自己 `git add`。
+- 写分支名：不测就把这个分支放进门。
+- `--outside`：认领没走门就出现在主分支上的提交。
+
+一个回答只放一样东西。疑似密码或密钥只提醒，不拦。这样进来的内容没测过；`veto release` 会补测并在单子
+里点名。
+
+### 主分支上的 `git merge` / `git pull` 被拦下时
+
+门拒绝了它，但 Git 已经把文件写进了你的文件夹。**在任何 `veto allow` 之前**先收拾：
+
+1. 运行 `veto status`。它认得出这些文件时，会打印一条 `git -C … read-tree -m -u …` 命令，原样照抄运行。
+2. 认不出时，在那个文件夹里运行 `git merge --abort`。如果 Git 说没有可以中止的合并，就运行
+   `git read-tree -m -u <to> <from>`，这两个提交取自拒绝提示里的 `from <from> to <to>`。
+3. 找不到这两个提交，就什么都别动，先问人。绝不要用 `git reset --hard`：它会删掉你自己没提交的改动。
+
+被拒绝的 `git commit` 是另一回事：那些文件本来就是你自己的，留着。
+
+### 安全模式
+
+改东西的时候如果碰到没料到的错误，veto 会关门并告诉你。在你结束安全模式之前，主分支一步都不动，有放行
+条也不行。`veto status` 会说明出了什么事、主分支停在哪、有没有新版本的 veto。查新版本时，它只向
+`https://github.com/Jasper598/agent-veto.git` 列一下版本标签，不发送你项目的任何内容（把环境变量
+`AGENT_VETO_RELEASES_URL` 设为空字符串可关掉这项检查）。详细记录只留在你电脑上。
+
+有新版本就先更新。然后只在主人发话后退出：
+
+```bash
+veto init --yes --said "我看过出了什么事了，继续"
+veto status
+```
+
+在 Orca 里可以用 `veto init --yes --item <编号>`。veto 会把门、记录、队伍、设置和主分支重新查一遍，有
+一样不对就继续留在安全模式。
+
+### 卸载
+
+> [!WARNING]
+> **卸载以后，`.shared_agent/` 还留在硬盘上，而且 Git 不再忽略它了。** 里面有你的计划、提意见 AI 的原文和
+> 测试日志。**在运行 `git add` 之前，把它删掉、移走，或者重新让 Git 忽略它**，否则这些内部记录可能被提交
+> 并推送到网上。如果有 `.worktrees/` 文件夹，同样处理。
+
+<!-- walkthrough: uninstall -->
+```bash
+veto uninstall
+veto uninstall --yes
+git status --short
+```
+
+`veto uninstall` 先列出要删什么；加 `--yes` 才动手：删掉钩子（原来有的钩子放回原处）、`agent-veto.base`
+设置、它加进 `.git/info/exclude` 的那几行，以及 `.git/agent-veto/` 里的记录。最后一条命令会显示
+`?? .shared_agent/`：上面提醒的就是它。
+
+删掉：
+
+```bash
+rm -rf .shared_agent
+```
+
+或者留着，但让 Git 继续忽略它：
+
+```bash
+printf '.shared_agent/\n' >> .git/info/exclude
+```
+
+### 最后手段：彻底撤掉门锁
+
+> [!CAUTION]
+> `git config --unset agent-veto.base` **会彻底解除门锁**：此后 Git 接受对主分支的任何改动。它只供主人在
+> 连 `veto init` 都跑不起来时应急使用，绝不要让 AI 自己运行。
+
+```bash
+git config --unset agent-veto.base
+```
+
+想重新锁门，运行 `veto init --yes`（在安全模式里要带 `--said` 或 `--item`）。门锁撤掉期间进来的提交会被当作
+“门外进来的”报告出来：用 `veto allow --outside` 认领，或者按 `veto status` 打印的办法把主分支退回去。
+在安全模式里，只能先退回去。
+
+## 命令
+
+| 命令 | 作用 |
+|------|------|
+| `veto status` | 门锁好没有、哪个版本开着、谁在排队、谁被退回、要收哪些提意见的工作区、下一步做什么。不跑测试 |
+| `veto init` | 列出安装会改什么；什么都不改 |
+| `veto init --yes` | 安装；更新 veto 以后也跑它。在安全模式里要加 `--said '<原话>'` 或 `--item <编号>` 才能退出 |
+| `veto merge <分支> ...` | 查密码、合成一批测试，过的进门，没过的退回。不写分支就处理排队的。需要有开着的版本 |
+| `veto allow [<分支>] --said '<原话>'` | 主人发话，不测放进一样东西（也可用 `--item <编号>`） |
+| `veto allow --outside --said '<原话>'` | 认领从门外进了主分支的提交（也可用 `--item <编号>`） |
+| `veto look plan <版本>` | 请新开的 AI 看计划。`--next` 换下一个；`--name '<名字>'` 是 Orca 里显示的名字 |
+| `veto look code <版本>` | 请新开的 AI 看代码。还可以用 `--feature '<功能>=<分支>,<分支>'`，每个功能写一次 |
+| `veto start <版本> --said '<原话>'` | 主人点头开工（或 `--item <编号>`）。`--no-look` 跳过看计划 |
+| `veto release <版本>` | 列出这一版的底细；主分支没测过就先测。`--no-look` 跳过看代码 |
+| `veto release <版本> --said '<原话>'` | 主人看过单子点头后打版本标签（或 `--item <编号>`） |
+| `veto uninstall` | 列出要删什么 |
+| `veto uninstall --yes` | 卸载 |
+
+`-C <仓库>` 写在命令名前面。选项必须写全：`--y` 不算 `--yes`。
+
+| 退出码 | 意思 |
+|--------|------|
+| `0` | 做完了 |
+| `1` | 有改动被退回，原因印在最后 |
+| `2` | 需要人处理，谁也不怪：例如门没锁好、主分支自己的测试就不过、主人还没回答、veto 自己出了错（见[安全模式](#安全模式)） |
+
+## 已知限制
+
+1. **全靠测试。** 没有测试的项目，小改动等于没人看。测试命令什么都没测却报“过了”，veto 看不出来，所以
+   装好以后先故意弄坏一处，看它报不报错。
+2. **测试抓不到的错，要到发版前看代码时才发现**，后面的改动可能已经建在它上面。一版别攒太多。
+3. **合进主分支就直接上线的项目，等于没有“发版前”这一步**，要另外处理，例如改成按版本标签部署。
+4. **两个任务改同一个地方**，后到的要重做。
+5. **时过时不过的测试可能退错人**，原样再交一次就行。
+6. **测试超时以后，它另外开的后台程序可能还在跑**，veto 收不掉。
+7. **测试会用你的权限运行 AI 写的代码**，和你自己在电脑上运行它一样。
+8. **有几种改主分支的办法当场拦不住**（临时关掉钩子、把主分支改成符号引用、
+   `git reflog delete --updateref`、reftable 仓库里的 `git branch -M`），要到下一条 `veto` 命令才发现。
+   有人成心改 `.git/agent-veto/`，本地防不住。
+9. **在 Orca 侧边栏里提意见的 AI 有写权限。** 主分支有锁；看完意见就把它的工作区删掉（`veto status`
+   会打印命令）。
+10. **Orca 的编排功能要先在 Settings → Experimental 里打开**，目前仍标着实验功能。
+
+## 开发
+
+`python3 tests/run.py` 运行全部测试：用真的 Git 和真的钩子，AI 命令行工具用替身，不调用任何模型。
+版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可
+
+[MIT](LICENSE)
