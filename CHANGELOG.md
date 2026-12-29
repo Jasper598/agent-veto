@@ -3,6 +3,23 @@
 The notable changes to agent-veto, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version is a Git tag `vX.Y.Z`.
 
+## [0.5.0] - 2026-12-29
+
+Native Windows: one repository for Windows, macOS and Linux.
+
+### Added
+
+- veto runs natively on Windows, in PowerShell or CMD with Git for Windows 2.29+ and Python 3.11+: no WSL
+  and no separate build. There it locks its files the way Windows does, stops a test run or an adviser
+  together with everything it started, finds AI tools installed as `.cmd` or `.exe` files (never one in the
+  current folder), and keeps the hook of the door in LF line endings also where Git converts them.
+- GitHub Actions runs the tests on Linux, macOS and Windows.
+- The READMEs tell how to use veto on Windows, also how to set API keys there.
+
+### Changed
+
+- The skill (`SKILL.md`) is shorter and says what differs on Windows.
+
 ## [0.4.0] - 2026-12-29
 
 Bring your own AI, and see it all in your browser.
@@ -111,6 +128,7 @@ The locked main branch, and tests in batches.
   owner's word opens it again.
 - The agent skill that the lead AI follows (`skills/agent-veto/SKILL.md`).
 
+[0.5.0]: https://github.com/Jasper598/agent-veto/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Jasper598/agent-veto/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/Jasper598/agent-veto/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Jasper598/agent-veto/compare/v0.3.0...v0.3.1

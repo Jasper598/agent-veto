@@ -11,27 +11,34 @@ permissions:
 
 # The runner needs nothing set up: the tests make their own HOME with a Git identity, and bring their own
 # stand-ins for claude, codex and Orca. They do not go online.
+# The tests run with `python`: setup-python makes it the Python of the matrix on all three systems, while
+# `python3` may be missing or another one on Windows.
 jobs:
   test:
     name: ${{ matrix.os }}, Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25  # a hosted macOS or Windows runner may take long to start
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ['3.11', '3.13']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python3 tests/run.py
+      - name: Show what is tested
+        run: |
+          python -V
+          git --version
+          python -c "import platform; print(platform.platform())"
+      - run: python tests/run.py
 
   reftable:
     name: ubuntu-latest, reftable
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,10 +46,12 @@ jobs:
           python-version: '3.13'
       - name: Run the tests on reftable repositories, if this Git can make them
         run: |
+          python -V
+          git --version
           probe=$(mktemp -d)
           GIT_DEFAULT_REF_FORMAT=reftable git init --quiet "$probe"
           if [ "$(git -C "$probe" rev-parse --show-ref-format)" = reftable ]; then
-            GIT_DEFAULT_REF_FORMAT=reftable python3 tests/run.py
+            GIT_DEFAULT_REF_FORMAT=reftable python tests/run.py
           else
             echo "::notice::Skipped the reftable run: it needs Git 2.45 or newer, and this is $(git --version)."
           fi
