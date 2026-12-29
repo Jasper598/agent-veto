@@ -48,6 +48,11 @@ class Skill(unittest.TestCase):
         rows = [line for line in TEXT.decode().splitlines() if line.startswith("| `veto ")]
         self.assertEqual({name for row in rows for name in re.findall(r"`veto ([a-z]+)", row)}, set(commands()))
 
+    def test_the_variables_it_names_are_those_that_a_command_adviser_gets(self):
+        look = (helpers.SKILL / "scripts" / "vetolib" / "look.py").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"(?<![A-Z_])VETO_[A-Z_]+", TEXT.decode())),
+                         set(re.findall(r"(?<![A-Z_])VETO_[A-Z_]+(?==)", look)))
+
 
 if __name__ == "__main__":
     unittest.main()
