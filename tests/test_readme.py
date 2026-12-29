@@ -30,7 +30,7 @@ READMES = ("README.md", "README.zh-CN.md")
 DOCS = (*READMES, "CHANGELOG.md")
 # The stages of the walkthrough, in the order they are pasted. "config" is one block for each CLI.
 STAGES = ["helper", "project", "preview", "config", "install", "lock", "tests", "plan", "start", "merge", "allow",
-          "review", "release", "cleanup", "uninstall"]
+          "review", "release", "cleanup", "uninstall", "keep"]
 
 FENCE = re.compile(r"^(?:<!-- walkthrough: ([a-z]+)(?: (claude|codex))? -->\n)?```([a-z]*)\n(.*?)^```\n",
                    re.MULTILINE | re.DOTALL)
@@ -319,14 +319,21 @@ class Newbie(helpers.TestCase):
         self.walk("README.zh-CN.md", "codex")
 
     def walk(self, readme, cli):
-        home, tools = self.folder / "home", self.folder / "bin"
-        home.mkdir()
-        tools.mkdir()
+        # As on many computers, there is a space in every path: home, the programs and Python itself.
+        home, tools = self.folder / "a home", self.folder / "the programs"
+        python = self.folder / "their Python" / "python3"
+        for folder in (home, tools, python.parent):
+            folder.mkdir()
+        python.symlink_to(sys.executable)
+        spaced = mock.patch.object(sys, "executable", str(python))  # this Python, as if it were there
+        spaced.start()
+        self.addCleanup(spaced.stop)
         (home / "agent-veto").symlink_to(REPO)  # where "git clone" would have put it
         for name in ("bash", "sh", "git", "cat", "grep", "tr", "mkdir"):
             (tools / name).symlink_to(shutil.which(name))
         (tools / "python3").symlink_to(sys.executable)
-        (tools / cli).write_text("#!%s\n%s" % (sys.executable, CLI))
+        # A "#!" line cannot name a path with a space, so the stand-in takes the python3 that PATH has.
+        (tools / cli).write_text("#!/usr/bin/env python3\n" + CLI)
         (tools / cli).chmod(0o755)
         env = {name: value for name, value in os.environ.items() if not name.startswith(NOT_OF_THIS_SESSION)}
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), PATH=str(tools),
@@ -409,6 +416,16 @@ class Newbie(helpers.TestCase):
         self.assertEqual(git("config", "--get", "agent-veto.base", ok=False), "")
         self.assertFalse((demo / ".git" / "hooks" / "reference-transaction").exists())
         self.assertFalse((demo / ".git" / "agent-veto").exists())
+
+        # Keeping .shared_agent/ ignored, where info/exclude ends without a new line: pasted in the project
+        # and in a linked worktree of it, where .git is a file.
+        (demo / "x.log").write_text("")
+        git("worktree", "add", "--quiet", "--detach", "../other")
+        for place in ("demo", "other"):
+            with self.subTest(pasted_in=place):
+                (demo / ".git" / "info" / "exclude").write_text("*.log")
+                shell.run("cd ../%s\n%s" % (place, text["keep"]))
+                self.assertEqual(git("status", "--porcelain"), "")  # .shared_agent/ and x.log both ignored
 
         # Two looks, at the plan and at the code, both by the one CLI there is, with the adviser's model.
         self.assertEqual([call["cli"] for call in asked()], [cli, cli])

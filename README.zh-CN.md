@@ -116,6 +116,11 @@ veto init
 命令。这个演示用的是最普通的 `unittest`，所以设置要自己写。**下面两段只贴一段**，你有哪个命令行工具就
 贴哪个（两个都有就随便选一个）。
 
+> [!IMPORTANT]
+> **这两段是把整个设置文件换掉，只适合本教程里的计算器。** 已有的项目里，**只改**
+> `.shared_agent/config.toml` 的 `[[writers]]` 和 `[[advisers]]` 两部分，项目原有的 `base`、`setup`、`test`
+> 原样保留。
+
 只有 Claude：
 
 <!-- walkthrough: config claude -->
@@ -333,11 +338,15 @@ git branch -d subtract
   回答只能用一次。
 - `veto status` 会打印收掉已完成的提意见工作区的 `orca worktree rm` 命令。
 
-下一版的例子（假设有一个叫 `multiply` 的分支）：
+下一版的例子（假设有一个叫 `multiply` 的分支）。`12` 和 `13` 只是举例：**`--item` 后面要换成你自己的事项
+编号**，也就是你回答过的那些事项。
 
 ```bash
 veto look plan v0.2.0 --name "v0.2.0 计划的意见"
 veto start v0.2.0 --item 12
+# 写代码的 AI 在 multiply 分支上提交做乘法的改动。看代码之前先让它进门：
+# 主分支上没有新内容时，veto look code 会停下。
+veto merge multiply
 veto look code v0.2.0 --feature '乘法=multiply'
 veto release v0.2.0
 veto release v0.2.0 --item 13
@@ -363,25 +372,36 @@ veto release v0.2.0 --item 13
 | `secrets_ok` | 允许放假密钥的测试文件（可省） |
 | `generated` | 看代码时跳过的文件（可省） |
 
-两个命令行工具都装了时，`veto init` 默认让 `claude` 写代码、两家都提意见。如果你只买了其中一家，就用
-快速上手第 2 步里对应的那段设置。
+两个命令行工具都装了时，`veto init` 默认让 `claude` 写代码、两家都提意见。如果你只买了其中一家，就只改
+`[[writers]]` 和 `[[advisers]]` 两部分，让它们都用这一家（写法见快速上手第 2 步）。`base`、`setup`、`test`
+保留原样：整段照抄第 2 步会把它们换掉。
 
 ## 自己放行、安全模式与卸载
 
 ### 放行你自己的改动
 
-门对你也是锁着的。你说一声，自己的改动就能进门：
+门对你也是锁着的。你说一声，自己的改动就能进门。**下面三条，只挑符合你情况的那一条**：
+
+主分支检出里还没提交的改动：
 
 ```bash
 veto allow --said "把我改的放进去"
+```
+
+一个分支，不测就放进门：
+
+```bash
 veto allow subtract --said "subtract 分支不测也放进去"
+```
+
+没走门就出现在主分支上的提交：
+
+```bash
 veto allow --outside --said "主分支上那几个提交是我的，留下"
 ```
 
-- 不写分支：放主分支检出里还没提交的改动。`git add` 过的就只放这些；什么都没 `add`，就放所有改过和
-  删掉的已跟踪文件。新文件只列出来，要进的先自己 `git add`。
-- 写分支名：不测就把这个分支放进门。
-- `--outside`：认领没走门就出现在主分支上的提交。
+放还没提交的改动时：`git add` 过的就只放这些；什么都没 `add`，就放所有改过和删掉的已跟踪文件。新文件只
+列出来，要进的先自己 `git add`。
 
 一个回答只放一样东西。疑似密码或密钥只提醒，不拦。这样进来的内容没测过；`veto release` 会补测并在单子
 里点名。
@@ -440,9 +460,14 @@ rm -rf .shared_agent
 
 或者留着，但让 Git 继续忽略它：
 
+<!-- walkthrough: keep -->
 ```bash
-printf '.shared_agent/\n' >> .git/info/exclude
+printf '\n.shared_agent/\n' >> "$(git rev-parse --git-common-dir)/info/exclude"
+git status
 ```
+
+`git status` 里不应再出现 `.shared_agent/`：运行 `git add` 之前先确认这一点。即使那个文件末尾没有换行，新加
+的这一条也单独成行；在链接工作树里运行，找到的也是同一个文件。
 
 ### 最后手段：彻底撤掉门锁
 
