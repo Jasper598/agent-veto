@@ -5,13 +5,15 @@ import re
 import time
 from pathlib import Path
 
+from vetolib import osutil
 from vetolib.repo import Attention, Unforeseen
 from vetolib.state import State, replace_file
 
 HOOK_NAME = "reference-transaction"
 HOOK_SOURCE = Path(__file__).resolve().parents[2] / "hooks" / HOOK_NAME
-# Read now: `veto merge` may be updating veto itself while it runs.
-HOOK = HOOK_SOURCE.read_bytes()
+# Read now: `veto merge` may be updating veto itself while it runs. With LF endings only, even where Git checked
+# veto out with CRLF: sh would not run that.
+HOOK = HOOK_SOURCE.read_bytes().replace(b"\r\n", b"\n")
 LOCK_PAUSES = (0, 0.02, 0.05, 0.1, 0.3)  # seconds before each try of the self-test
 
 
@@ -42,10 +44,10 @@ def hook_places(repo):
     """
     worktrees = repo.worktrees()
     # Read after listing: a checkout that another veto made in between is on record by now.
-    ours = set(State(repo).checkout_paths())
+    ours = set(map(osutil.path_key, State(repo).checkout_paths()))
     places = {}  # by the folder that is really written to
     for worktree in worktrees:
-        if not worktree.exists or worktree.path in ours:
+        if not worktree.exists or osutil.path_key(worktree.path) in ours:
             continue
         try:
             folder = repo.git("rev-parse", "--git-path", "hooks", cwd=worktree.path)
@@ -55,7 +57,7 @@ def hook_places(repo):
         if not worktree.exists:  # removed since it was listed, perhaps while we asked
             continue
         place = Path(os.path.normpath(worktree.path / folder)) / HOOK_NAME
-        places.setdefault(os.path.realpath(place.parent), place)
+        places.setdefault(osutil.path_key(place.parent), place)
     return list(places.values())
 
 
@@ -68,19 +70,24 @@ def can_write(repo, path):
     real = Path(os.path.realpath(Path(path).parent)) / Path(path).name
     if real.is_relative_to(repo.common):
         return True
-    inside = [w for w in repo.worktrees() if w.exists and real.is_relative_to(w.path)]
+    inside = [w for w in repo.worktrees() if w.exists and real.is_relative_to(os.path.realpath(w.path))]
     if not inside:
         return False
     worktree = max(inside, key=lambda w: len(w.path.parts))  # worktrees may sit inside one another
-    relative = real.relative_to(worktree.path)
-    if relative.parts[0] == ".git":
+    relative = real.relative_to(os.path.realpath(worktree.path))
+    if os.path.normcase(relative.parts[0]) == ".git":
         return False
-    return not repo.git("--literal-pathspecs", "ls-files", "--", str(relative), cwd=worktree.path)
+    return not repo.git("--literal-pathspecs", "ls-files", "--", relative.as_posix(), cwd=worktree.path)
+
+
+def executable(place):
+    """True if Git can run the file `place`. Windows has no such permission: it runs a hook by its first line."""
+    return osutil.WINDOWS or os.access(place, os.X_OK)
 
 
 def _in_order(place):
     try:
-        return place.read_bytes() == HOOK and os.access(place, os.X_OK)
+        return place.read_bytes() == HOOK and executable(place)
     except OSError:
         return False
 
@@ -133,7 +140,7 @@ def check(repo, state, written=None):
             raise Attention(
                 "the door is not locked: the hook at %s is missing or not as it should be, and veto "
                 "does not write there (outside the repository or under version control). The owner "
-                "has to copy %s there and make it executable." % (place, HOOK_SOURCE))
+                "has to copy %s there%s." % (place, HOOK_SOURCE, "" if osutil.WINDOWS else " and make it executable"))
         if os.path.lexists(place) and not is_ours(place):
             raise Attention(
                 "the door is not locked: %s is a hook that is not veto's. Run veto init --yes, which "

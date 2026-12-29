@@ -25,7 +25,8 @@ def run(repo, args):
     owner.show(answer)
     owner.require_unused(state, answer)
     if look:
-        owner.require_after(answer, look.mtime, "the advice on the plan in %s" % look.path.relative_to(repo.root))
+        advice = look.path.relative_to(repo.root).as_posix()
+        owner.require_after(answer, look.mtime, "the advice on the plan in %s" % advice)
     previous = versions.open_version(state.entries())
     state.append("start", version=version, owner=answer.words, answer=answer.id, no_look=args.no_look)
     print("%s has started: veto merge takes work for it now." % version)
@@ -44,5 +45,5 @@ def _advice(repo, record, version):
     if not look.answered:
         raise Attention("the latest look at the plan for %s (number %d) is not answered yet: %s is not there, or "
                         "empty. Wait for it. If its adviser failed or it takes more than an hour, run veto look "
-                        "plan %s --next" % (version, look.number, look.path.relative_to(repo.root), version))
+                        "plan %s --next" % (version, look.number, look.path.relative_to(repo.root).as_posix(), version))
     return look

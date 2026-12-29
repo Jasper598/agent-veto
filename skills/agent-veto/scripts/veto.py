@@ -32,9 +32,10 @@ sys.dont_write_bytecode = True  # leave no __pycache__ in the installed skill
 try:
     import argparse
     import os
+    import signal
     import traceback
 
-    from vetolib import allow, door, install, look, merge, panel, release, safe_mode, start, status, updates
+    from vetolib import allow, door, install, look, merge, osutil, panel, release, safe_mode, start, status, updates
     from vetolib.repo import Attention, Repo
     from vetolib.state import State
 except Exception:  # never 1, which would blame a change for this
@@ -152,12 +153,12 @@ def _run(args):
     except Attention as attention:
         sys.stderr.write("veto: %s\n" % attention)
         return 2
-    except BrokenPipeError:  # `| head`: whoever read the output has enough
-        _to_nowhere_if_gone(sys.stdout)
+    except BaseException as error:  # never 1: that would blame a change for a fault of veto's own
+        if not osutil.output_cut_off(error):
+            return _failed(args, repo, error)
+        _to_nowhere_if_gone(sys.stdout)  # `| head`: whoever read the output has enough
         sys.stderr.write("veto: the output was cut off, so veto stopped here. Run the command again.\n")
         return 2
-    except BaseException as error:  # never 1: that would blame a change for a fault of veto's own
-        return _failed(args, repo, error)
 
 
 def _failed(args, repo, error):
@@ -194,9 +195,16 @@ def _to_nowhere_if_gone(stream):
 
 
 def main(argv=None):
+    # On Windows, Ctrl-Break, which is also sent to stop a group of processes, stops veto as Ctrl-C does.
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
+    # File names that are not UTF-8 must not crash the report. On Windows a pipe would also get the ANSI code
+    # page of the computer, while whoever reads it expects UTF-8.
+    encoding = "utf-8" if os.name == "nt" else None  # None: as it is
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # a caller of main() may have put something else there
+            stream.reconfigure(encoding=encoding, errors="backslashreplace")
     args = parse(argv)
-    # File names that are not UTF-8 must not crash the report.
-    sys.stdout.reconfigure(errors="backslashreplace")
     try:
         code = _run(args)
     except BaseException:  # not even the report could be written

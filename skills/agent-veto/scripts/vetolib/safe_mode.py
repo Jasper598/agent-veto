@@ -15,7 +15,6 @@ refuses every move of the main branch. For the commands:
 import contextlib
 import json
 import platform
-import shlex
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -23,7 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import vetolib
-from vetolib import door, updates
+from vetolib import door, osutil, updates
 from vetolib.repo import Attention, Repo, Unforeseen
 from vetolib.state import State, replace_file, timestamp
 
@@ -58,13 +57,13 @@ def unforeseen(error):
 
     An Attention, Ctrl-C, output that was cut off (`| head`) and a plain exit are foreseen.
     """
-    return not isinstance(error, (Attention, KeyboardInterrupt, BrokenPipeError, SystemExit))
+    return not (isinstance(error, (Attention, KeyboardInterrupt, SystemExit)) or osutil.output_cut_off(error))
 
 
 def current(repo):
     """The SafeMode that `repo` is in, or None. A file that cannot be read counts as being in it."""
     try:
-        data = json.loads(_path(repo).read_bytes())
+        data = json.loads(osutil.read_bytes(_path(repo)))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -162,7 +161,7 @@ def entry(repo, safe):
 def leave(repo):
     """End safe mode: delete the file. Call only when everything is in order and written down, while
     holding State.lock()."""
-    _path(repo).unlink(missing_ok=True)
+    osutil.unlink(_path(repo), missing_ok=True)
 
 
 def _sentence(command, error):
@@ -180,7 +179,7 @@ def _details(repo, command, error, at):
     """The text for the log: everything that helps to find the fault."""
     lines = []
     for name, value in (("time", lambda: at), ("command", lambda: command),
-                        ("command line", lambda: shlex.join(sys.argv)), ("veto", lambda: vetolib.VERSION),
+                        ("command line", lambda: " ".join(map(osutil.quote, sys.argv))), ("veto", lambda: vetolib.VERSION),
                         ("git", lambda: repo.git("version")), ("python", lambda: sys.version),
                         ("system", platform.platform),
                         ("error", lambda: "\n" + "".join(traceback.format_exception(error)))):
@@ -239,10 +238,10 @@ def message(repo, safe):
         "Tell the owner now, in plain words: what happened, where the project stands and whether there "
         "is an update.",
         "Only the owner can end safe mode. When they say so, after any update: veto init --yes --said "
-        "'<the owner's exact words>' (or --item <n>). veto then checks the door, the record, the queue, "
+        "%s (or --item <n>). veto then checks the door, the record, the queue, "
         "the settings and the main branch again, and ends safe mode only if all of them are right. If "
         "even that does not run, the owner can switch veto's door off altogether: git config --unset "
-        "agent-veto.base"))
+        "agent-veto.base" % osutil.in_quotes("<the owner's exact words>")))
 
 
 def door_now(repo, safe):

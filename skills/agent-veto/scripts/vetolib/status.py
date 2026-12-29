@@ -11,14 +11,12 @@ In safe mode veto.py has said so before this runs; the only thing to do next is 
 owner and wait.
 """
 
-import fcntl
 import os
-import shlex
 import sys
 from pathlib import Path
 
 import vetolib
-from vetolib import config, door, install, leaks, safe_mode, versions
+from vetolib import config, door, install, leaks, osutil, safe_mode, versions
 from vetolib.merge import REASONS, log_tail
 from vetolib.repo import Attention, Repo
 from vetolib.state import State, timestamp
@@ -249,7 +247,7 @@ def _plan_look_words(repo, record, version):
     if look is None:
         return "not looked at yet"
     if look.answered:
-        return "looked at, see %s" % look.path.relative_to(repo.root)
+        return "looked at, see %s" % look.path.relative_to(repo.root).as_posix()
     asked = versions.last_look(record, "plan", version)
     return "look number %d is not answered yet%s" % (look.number,
                                                      ", asked on %s" % _when(asked["at"]) if asked else "")
@@ -274,7 +272,7 @@ def _finished_workspaces(repo, record):
 
 
 def _cleanup_commands(repo, record):
-    return ["orca worktree rm --worktree %s --delete-branch" % shlex.quote("path:" + place)
+    return ["orca worktree rm --worktree %s --delete-branch" % osutil.quote("path:" + place)
             for place in _finished_workspaces(repo, record)]
 
 
@@ -290,7 +288,7 @@ def _show_workspaces(repo, record):
 
 
 def _git_in(folder):
-    return "git -C " + shlex.quote(str(folder))
+    return "git -C " + osutil.quote(str(folder))
 
 
 def _move_back(repo, outside):
@@ -300,7 +298,7 @@ def _move_back(repo, outside):
     commits are saved, nothing of the owner's is written over, and main is only moved from the commit
     the owner was told about.
     """
-    move = "git -c core.hooksPath=/dev/null -C %s update-ref" % shlex.quote(str(repo.root))
+    move = "git -c core.hooksPath=/dev/null -C %s update-ref" % osutil.quote(str(repo.root))
     ref = "refs/heads/" + repo.base
     if not _ordinary(repo):
         return ["%s --no-deref %s %s" % (move, ref, outside.was)]
@@ -354,8 +352,9 @@ def _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting
     if outside:
         if outside.forward:
             ask = ("Ask the owner about the commits listed above, on their own and before anything else goes "
-                   "in. If they are the owner's and stay: veto allow --outside --said '<the owner's exact "
-                   "words>' (or --item <n>). If not, the owner moves %s back, or tells you to:" % repo.base)
+                   "in. If they are the owner's and stay: veto allow --outside --said %s (or --item <n>). If not, "
+                   "the owner moves %s back, or tells you to:"
+                   % (osutil.in_quotes("<the owner's exact words>"), repo.base))
         else:
             ask = ("Tell the owner what is said above; nothing can go in before %s is back where it stood. "
                    "The owner does that, or tells you to:" % repo.base)
@@ -373,11 +372,11 @@ def _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting
         branch = back["branch"]
         if tip != back["commit"]:
             steps.append("%s has changed since it was sent back. When its writer says it is done: veto merge %s"
-                         % (branch, shlex.quote(branch)))
+                         % (branch, osutil.quote(branch)))
         else:
             steps.append("Give %s's reason, as printed above, to the AI that wrote it, in its old chat: %s "
                          "When that is done: veto merge %s"
-                         % (branch, REASONS[back["why"]][1], shlex.quote(branch)))
+                         % (branch, REASONS[back["why"]][1], osutil.quote(branch)))
     if waiting and alone:
         steps.append("%s veto merge: it tests what is waiting and lets in what passes."
                      % ("Once a version is open, run" if no_version else "Run"))
@@ -395,9 +394,9 @@ def _open_a_version_first(repo, record):
     new = versions.new_plans(repo, record)
     name = new[0] if new else "<version>"
     steps.append("No version is open, so veto merge takes nothing in. Get the owner's yes and run veto start %s "
-                 "--item <n> (or --said '<their exact words>') before any veto merge. It needs %s/%s.md and an "
+                 "--item <n> (or --said %s) before any veto merge. It needs %s/%s.md and an "
                  "answered veto look plan %s, unless the owner says that no look is needed: --no-look."
-                 % (name, versions.PLANS, name, name))
+                 % (name, osutil.in_quotes("<their exact words>"), versions.PLANS, name, name))
     return steps
 
 
@@ -440,8 +439,8 @@ def _next_while_open(repo, record, version):
     if preview:
         shown = "".join("\n" + ("      " + line).rstrip() for line in preview["shown"].splitlines())
         return ("Show the owner everything on the list below, which veto release %s made on %s. When they agree: "
-                "veto release %s --item <n> (or --said '<their exact words>')%s"
-                % (version, _when(preview["at"]), version, shown))
+                "veto release %s --item <n> (or --said %s)%s"
+                % (version, _when(preview["at"]), version, osutil.in_quotes("<their exact words>"), shown))
     look = versions.last_look(record, "code", version)
     if look is None:
         return ("Give out the tasks of %s that are left, and let their work in with veto merge <branch>. Once all "
@@ -461,12 +460,12 @@ def _next_to_open(repo, record):
     look = versions.latest_plan_look(repo, record, version)
     if look is None:
         return ("Run veto look plan %s. Only if the owner chose to skip that look: veto start %s --no-look, with "
-                "--item <n> or --said '<their exact words>'" % (version, version))
+                "--item <n> or --said %s" % (version, version, osutil.in_quotes("<their exact words>")))
     if not look.answered:
         return _wait_for("plan", version)
     return ("Tell the owner every point of the advice on the plan of %s, with the adviser's own text (%s), and "
-            "change the plan as they decide. Once they agree: veto start %s --item <n> (or --said '<their exact "
-            "words>')" % (version, look.path.relative_to(repo.root), version))
+            "change the plan as they decide. Once they agree: veto start %s --item <n> (or --said %s)"
+            % (version, look.path.relative_to(repo.root).as_posix(), version, osutil.in_quotes("<their exact words>")))
 
 
 def _wait_for(what, version):
@@ -495,7 +494,9 @@ def _how_to_move_back(repo, outside):
     if files:
         text = ("\n    First ask the owner to move these aside; moving back puts files there again, and "
                 "Git writes over an ignored one without a word:" + "".join("\n      " + name for name in files))
-    return text + "\n      " + " && \\\n      ".join(_move_back(repo, outside))
+    # One line on Windows, where cmd.exe and PowerShell take no "\" at the end of a line.
+    chain = " && " if osutil.WINDOWS else " && \\\n      "
+    return text + "\n      " + chain.join(_move_back(repo, outside))
 
 
 def _print_next(steps):
@@ -606,11 +607,10 @@ def _busy(state):
         file = open(state.dir / "lock", "rb")
     except FileNotFoundError:
         return False
-    with file:  # closing it lets go again
-        try:
-            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: two who ask do not see each other
-        except BlockingIOError:
+    with file:
+        if not osutil.lock(file, shared=True, wait=False):  # shared: two who ask do not see each other
             return True
+        osutil.unlock(file)
     return False
 
 
@@ -623,13 +623,13 @@ def _hook_problem(repo):
             what, said = "missing", "the hook at %s is missing" % place
         elif not door.is_ours(place):
             what, said = "foreign", "%s is a hook that is not veto's" % place
-        elif not os.access(place, os.X_OK):
+        elif not door.executable(place):
             what, said = "not_executable", "the hook at %s is not executable" % place
         else:
             what, said = "changed", "the hook at %s is not the one of this veto" % place
         if not door.can_write(repo, place):
-            fix = ("veto does not write there: the owner has to copy %s there and make it executable."
-                   % door.HOOK_SOURCE)
+            fix = ("veto does not write there: the owner has to copy %s there%s."
+                   % (door.HOOK_SOURCE, "" if osutil.WINDOWS else " and make it executable"))
         elif what == "foreign":
             fix = "veto init --yes keeps it and calls it first."
         else:
@@ -711,11 +711,14 @@ def _back(repo, back, tip):
 
 def _log_tail(repo, log):
     """The last lines of the test output that a "back" entry names, anything that looks like a key blanked;
-    [] without such a file. Only a .log file is read, where the entry says or in .shared_agent/logs."""
+    [] without such a file. Only a .log file in .shared_agent/logs is read, where the entry says or by its
+    name there."""
     if not isinstance(log, str) or not log.endswith(".log"):
         return []
-    for path in (repo.root / log, repo.root / ".shared_agent" / "logs" / Path(log).name):
-        if path.is_file():  # no pipe or device, which reading would hang on
+    folder = repo.root / ".shared_agent" / "logs"
+    for path in (repo.root / log, folder / Path(log).name):
+        # Not one outside the folder, also through a link; no pipe or device, which reading would hang on.
+        if osutil.is_within(path, folder) and path.is_file():
             return [leaks.blanked(line) for line in log_tail(path)]
     return []
 

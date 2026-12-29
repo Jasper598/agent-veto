@@ -10,6 +10,7 @@ import re
 import subprocess
 from typing import NamedTuple
 
+from vetolib import proc
 from vetolib.repo import Attention
 
 
@@ -86,8 +87,7 @@ def _from_item(item, cwd):
     orca = os.environ.get("ORCA_CLI_COMMAND") or "orca"
     instead = "If the owner answered in the chat, use --said with their exact words."
     try:
-        done = subprocess.run([orca, "bot", "item", "show", item, "--json"], cwd=cwd, capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=60)
+        done = proc.captured([orca, "bot", "item", "show", item, "--json"], cwd=cwd, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Attention("Orca could not be asked: %s. %s" % (error, instead)) from None
     try:
@@ -121,6 +121,6 @@ def _from_item(item, cwd):
         return Answer(latest["data"]["text"], "%s:%s" % (item, latest["id"]), questions,
                       latest["at"] / 1000)  # Orca's times are in milliseconds
     except (ValueError, KeyError, TypeError, AttributeError):
-        said = os.fsdecode(done.stderr or done.stdout).strip()
+        said = (done.stderr or done.stdout).decode("utf-8", "replace").strip()
         raise Attention("veto cannot read what Orca said about item %s: %s. %s"
                         % (item, said or "nothing", instead)) from None

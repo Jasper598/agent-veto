@@ -10,11 +10,11 @@ the record, the queue, the settings and the main branch are all in order.
 import json
 import os
 import re
-import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from vetolib import agents, config, door, owner, safe_mode
+from vetolib import agents, config, door, osutil, owner, proc, safe_mode
 from vetolib.repo import Attention, Repo
 from vetolib.state import State, remove_temporary_files, replace_file
 
@@ -57,6 +57,15 @@ def _exclude_file(repo):
     return repo.common / "info" / "exclude"
 
 
+def _recorded_as(hooks, place):
+    """The name under which `hooks`, as installed.json has them, holds the file `place`, however either is
+    spelled; None if it does not."""
+    if str(place) in hooks:
+        return str(place)
+    wanted = osutil.path_key(place)
+    return next((name for name in hooks if osutil.path_key(name) == wanted), None)
+
+
 # --- what init finds
 
 
@@ -93,6 +102,20 @@ def _uses_pytest(root):
     return False
 
 
+def _python(root):
+    """How a test command calls Python: "python3"; on Windows "python" or the launcher "py -3", whichever
+    runs. "python3" there is often the Microsoft Store's stand-in, which only says how to install it."""
+    if not osutil.WINDOWS:
+        return "python3"
+    for command in (("python",), ("py", "-3"), ("python3",)):
+        try:
+            if proc.captured([*command, "-c", "import sys"], cwd=root, timeout=30).returncode == 0:
+                return " ".join(command)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return "python"
+
+
 def _detect_tests(root):
     """(setup, test) commands, for the few common kinds of project. [] and [] when unsure."""
     setup, test = [], []
@@ -111,7 +134,7 @@ def _detect_tests(root):
         setup.append(install)
         test.append(command)
     if _uses_pytest(root):
-        test.append("python3 -m pytest -q")
+        test.append("%s -m pytest -q" % _python(root))
     if (root / "Cargo.toml").is_file():
         test.append("cargo test")
     if (root / "go.mod").is_file():
@@ -213,7 +236,8 @@ def _exclude_lines_for(repo, place):
     real = Path(os.path.realpath(place.parent)) / place.name
     if real.is_relative_to(repo.common):
         return []
-    inside = [w.path for w in repo.worktrees() if w.exists and real.is_relative_to(w.path)]
+    inside = [Path(os.path.realpath(w.path)) for w in repo.worktrees() if w.exists]
+    inside = [path for path in inside if real.is_relative_to(path)]
     if not inside:
         return []
     relative = real.relative_to(max(inside, key=lambda path: len(path.parts))).as_posix()
@@ -229,7 +253,8 @@ def _hook_action(repo, place):
             raise Attention("%s is a hook that is not veto's, and the name %s is taken too. Put the two "
                             "together or move one away, then run veto init again." % (place, _before(place)))
         recorded = (State(repo).installed() or {}).get("hooks", {})
-        if not recorded.get(str(place), {}).get("restore"):
+        name = _recorded_as(recorded, place)
+        if name is None or not recorded[name].get("restore"):
             # veto's hook would run whatever has that name, and uninstalling would make it the hook.
             raise Attention("%s exists, but veto did not put it there, so it neither runs it nor takes it for "
                             "the hook that was there before. If it is that earlier hook, move it back to %s; "
@@ -258,7 +283,7 @@ class _Plan:
 
 def _plan(repo):
     """Look at the repository and decide what to do. Changes nothing."""
-    clis = [name for name in agents.COMMANDS if shutil.which(name)]
+    clis = [name for name in agents.COMMANDS if proc.which(name)]
     existing = _read(repo.root / config.PATH)
     writer, advisers, orca = None, [], []
     if existing is None:  # settings that are there may name any tool, command or API
@@ -292,8 +317,9 @@ def _by_hand(place):
     first = ""
     if os.path.lexists(place) and not door.is_ours(place):
         first = "rename the hook there to %s, then " % _before(place).name
+    executable = "" if osutil.WINDOWS else " and make it executable (chmod +x)"
     return ("veto does not write to %s (outside the repository or under version control). The owner has "
-            "to %scopy %s there and make it executable (chmod +x)." % (place, first, door.HOOK_SOURCE))
+            "to %scopy %s there%s." % (place, first, door.HOOK_SOURCE, executable))
 
 
 def _show(repo, plan):
@@ -353,7 +379,7 @@ def _record(repo, state, plan):
         if action == "owner" or not door.can_write(repo, place):
             continue
         # "restore": uninstalling gives the place back to the hook that now has the name BEFORE.
-        entry = hooks.setdefault(str(place), {"restore": False})
+        entry = hooks.setdefault(_recorded_as(hooks, place) or str(place), {"restore": False})
         if action == "rename":
             entry["restore"] = True
         if action != "none":
@@ -384,7 +410,7 @@ def _apply(repo, state, plan):
         config.load(repo)
     for place, action in plan.hooks:
         if action == "rename":
-            os.rename(place, _before(place))
+            osutil.rename(place, _before(place))
         if action in ("install", "update", "rename"):
             door.install_hook(place)
     if _local_base(repo) != plan.base:
@@ -410,9 +436,9 @@ def verify_door(repo, state):
                                else "%s is not veto's hook. Run veto init --yes again." % place)
     worktrees = repo.worktrees()
     # Read after listing: a checkout that another veto made in between is on record by now.
-    temporary = set(state.checkout_paths())
+    temporary = set(map(osutil.path_key, state.checkout_paths()))
     for worktree in worktrees:
-        if not worktree.exists or worktree.path in temporary:
+        if not worktree.exists or osutil.path_key(worktree.path) in temporary:
             continue
         try:
             locked = door.probe(repo, worktree.path)
@@ -455,7 +481,7 @@ def _init(repo, args):
     _show(repo, _plan(repo))
     print("\nNothing was changed. Run veto init --yes to do this." if safe is None else
           "\nNothing was changed. When the owner says so, this does it and ends safe mode: veto init --yes "
-          "--said '<the owner's exact words>' (or --item <n>).")
+          "--said %s (or --item <n>)." % osutil.in_quotes("<the owner's exact words>"))
     return 0
 
 
@@ -619,7 +645,7 @@ def _remove_lines(path, record):
     if record["newline"] and min(taken) == len(kept) and rest.endswith(b"\n"):
         rest = rest[:-1]
     if record["created"] and not rest:
-        path.unlink()
+        osutil.unlink(path)
     else:
         _write(path, rest)
 
@@ -627,19 +653,23 @@ def _remove_lines(path, record):
 def _remove_folders(folders):
     for folder in sorted(map(Path, folders), key=lambda path: len(path.parts), reverse=True):
         if folder.is_dir() and not any(folder.iterdir()):
-            folder.rmdir()
+            osutil.rmdir(folder)
 
 
 def _removals(repo, state):
     """([(what it does, how)], [what is left for the owner to do]). Changes nothing."""
     data = state.installed() or {}
     recorded = data.get("hooks", {})
-    places = door.hook_places(repo)
-    places += [Path(place) for place in recorded if Path(place) not in places]
+    places = {osutil.path_key(place): place for place in door.hook_places(repo)}
+    for name in recorded:
+        places.setdefault(osutil.path_key(name), Path(name))
     steps, by_hand = [], []
-    for place in places:
+    for place in places.values():
+        name = _recorded_as(recorded, place)
+        if name is not None:
+            place = Path(name)  # as it was written down, so that the earlier hook gets the very same name back
         before = _before(place)
-        entry = recorded.get(str(place))
+        entry = None if name is None else recorded[name]
         ours = door.is_ours(place)
         # Only what init renamed is the earlier hook: any other file of that name is not veto's to move.
         restore = bool(entry and entry["restore"]) and os.path.lexists(before)
@@ -650,9 +680,9 @@ def _removals(repo, state):
                            "and without agent-veto.base it does nothing here." % place)
         elif restore and (ours or not os.path.lexists(place)):
             steps.append(("put the earlier hook back as %s" % place,
-                          lambda place=place, before=before: os.replace(before, place)))
+                          lambda place=place, before=before: osutil.replace(before, place)))
         elif ours:
-            steps.append(("remove the hook %s" % place, place.unlink))
+            steps.append(("remove the hook %s" % place, lambda place=place: osutil.unlink(place)))
         elif restore:
             by_hand.append("%s is kept as it is: another hook stands at %s now." % (before, place))
     if _local_base(repo) is not None:
@@ -666,7 +696,7 @@ def _removals(repo, state):
         steps.append(("remove the folders that were made for it, if empty",
                       lambda: _remove_folders(data["folders"])))
     if state.dir.exists():
-        steps.append(("delete %s" % state.dir, lambda: shutil.rmtree(state.dir)))
+        steps.append(("delete %s" % state.dir, state.remove))
     return steps, by_hand
 
 

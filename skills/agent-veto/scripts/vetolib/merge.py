@@ -8,19 +8,20 @@ Everything is imported here at the top: a batch may bring in a new veto while th
 
 import contextlib
 import os
-import shlex
 import signal
 import subprocess
 import time
 from typing import NamedTuple
 
-from vetolib import config, door, leaks, safe_mode, versions
+from vetolib import config, door, leaks, osutil, proc, safe_mode, versions
+from vetolib.proc import kill_group
 from vetolib.repo import IN_TEMPORARY, Attention
 from vetolib.state import State, timestamp
 
 TAIL_LINES = 30
 POLL = 0.02  # seconds between two looks at a running test command
-STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+# SIGBREAK, on Windows only, is Ctrl-Break and what stops a whole group of processes there.
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, *([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else []))
 # why -> (what the result line says, what the author has to do)
 REASONS = {
     "missing": ("no such branch", "Check the name of the branch and hand it in again."),
@@ -157,7 +158,7 @@ def _round(repo, state, settings, waiting, told):
             continue
         if repo.branch_tip(entry["branch"]) is None:
             _refuse(state, entry, "withdrawn",
-                    ["git branch %s %s" % (shlex.quote(entry["branch"]), entry["commit"])])
+                    ["git branch %s %s" % (osutil.quote(entry["branch"]), entry["commit"])])
             continue
         found = leaks.find(repo, base, entry["commit"], settings.secrets_ok)
         if found:
@@ -224,7 +225,7 @@ def _how_to_clear(repo, home, main):
         name, commit = left
         return ("The index there holds exactly what %s does at %s: a git merge or git pull that the door "
                 "refused left it there. This puts the checkout back:\n    git -C %s read-tree -m -u %s %s\n"
-                % (name, commit[:12], shlex.quote(str(home)), commit, main))
+                % (name, commit[:12], osutil.quote(str(home)), commit, main))
     return ("The files may be left over from a git merge or git pull that the door refused. Clear those away "
             "first, before anything is let in: there, run git merge --abort, or, when Git says there is no "
             "merge to abort, git read-tree -m -u <to> <from> with the two commits that the door printed "
@@ -308,20 +309,22 @@ def stop_if(told):
         raise KeyboardInterrupt
 
 
-def kill_group(process):
-    """Stop the process group that `process` leads, whatever is still in it, and wait for `process`."""
-    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: PermissionError for the dead
-        os.killpg(process.pid, signal.SIGKILL)
-    process.wait()
+def _shell_commands(commands):
+    """`commands` as the shell gets them. Raises Attention for one that it cannot take."""
+    try:
+        return [proc.shell_command(command) for command in commands]
+    except ValueError as error:
+        raise Attention("a command of setup or test in %s cannot be run: %s" % (config.PATH, error)) from None
 
 
 def run_tests(repo, state, settings, commit, told):
     """One full test run of `commit`: `setup`, then `test`, on a fresh temporary checkout.
 
-    Each command runs in a shell at the top of the checkout, without the GIT_ variables, without the
-    variables that hold the keys of the advisers (what is tested is not trusted with them) and without
-    input, in a process group of its own; all of them together have settings.test_minutes. Whatever
-    they started is stopped when the run is over. All output goes to a new log in .shared_agent/logs.
+    Each command runs in a shell (sh; cmd.exe on Windows) at the top of the checkout, without the GIT_
+    variables, without the variables that hold the keys of the advisers (what is tested is not trusted
+    with them) and without input, in a process group of its own; all of them together have
+    settings.test_minutes. Whatever they started is stopped when the run is over. All output goes to a new
+    log in .shared_agent/logs.
 
     Call while holding state.lock(): the checkout is written down as one of veto merge's, which the
     next holder of the lock clears away if a cut leaves it behind.
@@ -336,22 +339,23 @@ def run_tests(repo, state, settings, commit, told):
     Raises:
         KeyboardInterrupt: a signal was noted in `told`.
     """
+    commands = _shell_commands(settings.setup + settings.test)
     folder = repo.root / ".shared_agent" / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / ("%s-%s.log" % (timestamp().replace(":", ""), commit[:12]))
-    keys = config.key_variables(settings)
-    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_") and name not in keys}
+    env = osutil.without({name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
+                         config.key_variables(settings))
     with open(log, "ab") as output, state.temporary_checkout(commit, "merge") as checkout:
         started = []
         try:
             deadline = time.monotonic() + settings.test_minutes * 60
-            for command in settings.setup + settings.test:
+            for command in commands:
                 stop_if(told)
                 output.write(("$ %s\n" % command).encode())
                 output.flush()
                 # A group of its own, so that everything the command starts can be stopped with it.
-                process = subprocess.Popen(command, shell=True, cwd=checkout, env=env, stdin=subprocess.DEVNULL,
-                                           stdout=output, stderr=output, start_new_session=True)
+                process = proc.popen(command, shell=True, cwd=checkout, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=output, stderr=output)
                 started.append(process)
                 while process.poll() is None and time.monotonic() < deadline:
                     stop_if(told)

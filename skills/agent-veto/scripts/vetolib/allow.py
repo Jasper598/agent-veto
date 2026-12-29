@@ -1,9 +1,8 @@
 """veto allow (handbook 4.2): let in one thing on the owner's word, without a test run."""
 
-import shlex
 import sys
 
-from vetolib import config, door, leaks, owner, safe_mode
+from vetolib import config, door, leaks, osutil, owner, safe_mode
 from vetolib.repo import Attention
 from vetolib.state import State
 
@@ -191,7 +190,7 @@ def _own_work(repo, state, answer, allowed):
         raise Attention("what is staged in %s is exactly %s, which has not come in: a git merge that the door "
                         "refused left its files there, and they are not the owner's own change. Clear them "
                         "away with this command, then run this again:\n  git -C %s read-tree -m -u %s %s"
-                        % (home, name, shlex.quote(str(home)), commit, base))
+                        % (home, name, osutil.quote(str(home)), commit, base))
     # What the owner staged is what they mean; without that, every edited or deleted file that Git has.
     if not _changed(repo, home):
         _stage_old_files(repo, home)

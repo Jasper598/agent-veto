@@ -10,7 +10,7 @@ without asking the owner again. It pushes nothing.
 import sys
 from datetime import datetime
 
-from vetolib import config, door, merge, owner, safe_mode, versions
+from vetolib import config, door, merge, osutil, owner, safe_mode, versions
 from vetolib.repo import Attention
 from vetolib.state import State, timestamp
 
@@ -162,7 +162,7 @@ def _shown(repo, record, version, main, tested_at):
     lines += _section("Sent back and not fixed", [_still_back(back, tip) for back, tip in
                                                   _sent_back(repo, record, main)])
     lines += ["", "Show this to the owner. When they approve it: veto release %s --item <n> (or --said "
-              "'<their exact words>')" % version]
+              "%s)" % (version, osutil.in_quotes("<their exact words>"))]
     return "\n".join(lines)
 
 
