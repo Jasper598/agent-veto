@@ -1,7 +1,8 @@
 """veto status: how things stand and what to do next, for a lead that starts from nothing.
 
 It moves nothing and runs no tests. It writes only what every command writes: a missing hook, and
-the record of a move that a power cut left unrecorded.
+the record of a move that a power cut left unrecorded. snapshot() is the same for veto panel, which
+asks every few seconds: it writes nothing at all.
 
 What to do next is the table in handbook 4.7, read from the top: what is left unfinished with the
 door, the settings, the main branch or the queue comes first; after that, where the version stands.
@@ -10,14 +11,17 @@ In safe mode veto.py has said so before this runs; the only thing to do next is 
 owner and wait.
 """
 
+import fcntl
 import os
 import shlex
 import sys
+from pathlib import Path
 
-from vetolib import config, door, install, safe_mode, versions
-from vetolib.merge import REASONS
-from vetolib.repo import Attention
-from vetolib.state import State
+import vetolib
+from vetolib import config, door, install, leaks, safe_mode, versions
+from vetolib.merge import REASONS, log_tail
+from vetolib.repo import Attention, Repo
+from vetolib.state import State, timestamp
 
 
 def run(repo, args):
@@ -70,10 +74,8 @@ def run(repo, args):
         # While another command runs, what it is moving would look like a leftover.
         left = repo.left_by_merge(repo.home()) if alone else None
         _show_left(repo, left)
-        if safe:
-            _show_next_in_safe_mode(repo, outside, left)
-        else:
-            _show_next(repo, record, alone, fault, bad_settings, outside, left, waiting, back)
+        _print_next(_steps_in_safe_mode(repo, outside, left) if safe else
+                    _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting, back))
     if wrong:
         sys.stdout.flush()
         raise Attention("%s. See above for what to do." % " and ".join(wrong))
@@ -271,12 +273,17 @@ def _finished_workspaces(repo, record):
     return [place for place in dict.fromkeys(over) if place not in busy and os.path.exists(place)]
 
 
+def _cleanup_commands(repo, record):
+    return ["orca worktree rm --worktree %s --delete-branch" % shlex.quote("path:" + place)
+            for place in _finished_workspaces(repo, record)]
+
+
 def _show_workspaces(repo, record):
-    places = _finished_workspaces(repo, record)
-    if places:
+    commands = _cleanup_commands(repo, record)
+    if commands:
         print("\nworkspaces of finished looks (pass their answers on first, then remove them):")
-        for place in places:
-            print("  orca worktree rm --worktree %s --delete-branch" % shlex.quote("path:" + place))
+        for command in commands:
+            print("  " + command)
 
 
 # --- what to do
@@ -334,7 +341,7 @@ def _in_the_way(repo, outside):
     return sorted(set(found))
 
 
-def _show_next(repo, record, alone, fault, bad_settings, outside, left, waiting, sent_back):
+def _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting, sent_back):
     steps = []
     if not alone:
         steps.append("Wait for the running command to finish, then run veto status again.")
@@ -376,7 +383,7 @@ def _show_next(repo, record, alone, fault, bad_settings, outside, left, waiting,
                      % ("Once a version is open, run" if no_version else "Run"))
     if not steps:
         steps.append(_next_for_version(repo, record))
-    _print_next(steps)
+    return steps
 
 
 def _open_a_version_first(repo, record):
@@ -416,21 +423,30 @@ def _next_for_version(repo, record):
     return _next_while_open(repo, record, version) if version else _next_to_open(repo, record)
 
 
-def _next_while_open(repo, record, version):
+def _list_to_show(repo, record, version):
+    """The "preview" entry whose list the owner is to be shown now, or None."""
     preview = versions.last_preview(record)
     look = versions.last_look(record, "code", version)
     unanswered = look is not None and bool(versions.unanswered(repo, look))
     # Before the look: a list made with --no-look needs none. Otherwise veto release refuses the owner's
     # answer while a look that was asked for since the list is not answered.
     if preview and preview["main"] == repo.branch_tip(repo.base) and (preview["no_look"] or not unanswered):
+        return preview
+    return None
+
+
+def _next_while_open(repo, record, version):
+    preview = _list_to_show(repo, record, version)
+    if preview:
         shown = "".join("\n" + ("      " + line).rstrip() for line in preview["shown"].splitlines())
         return ("Show the owner everything on the list below, which veto release %s made on %s. When they agree: "
                 "veto release %s --item <n> (or --said '<their exact words>')%s"
                 % (version, _when(preview["at"]), version, shown))
+    look = versions.last_look(record, "code", version)
     if look is None:
         return ("Give out the tasks of %s that are left, and let their work in with veto merge <branch>. Once all "
                 "of it is in main: veto look code %s" % (version, version))
-    if unanswered:
+    if versions.unanswered(repo, look):
         return _wait_for("code", version)
     return ("Tell the owner every point of the advice on the code of %s, with the adviser's own text. The AI that "
             "wrote a part changes what the owner picks, then veto merge. After that: veto release %s"
@@ -458,7 +474,7 @@ def _wait_for(what, version):
             "veto look %s %s --next" % (what, version, what, version))
 
 
-def _show_next_in_safe_mode(repo, outside, left):
+def _steps_in_safe_mode(repo, outside, left):
     steps = ["Tell the owner what is said at the top about safe mode, and wait for their word. Until then "
              "change nothing."]
     if outside:
@@ -469,7 +485,7 @@ def _show_next_in_safe_mode(repo, outside, left):
     if left:
         steps.append("Leave the files of %s in the checkout of %s as they are. Clear them away after safe mode "
                      "has ended: veto status prints the command then." % (left[0], repo.base))
-    _print_next(steps)
+    return steps
 
 
 def _how_to_move_back(repo, outside):
@@ -486,3 +502,250 @@ def _print_next(steps):
     print("\nnext:")
     for step in steps:
         print("  - " + step)
+
+
+# --- the same for veto panel
+
+
+def settings_dict(settings):
+    """What veto panel shows of the settings (a config.Config). The commands are blanked of anything that
+    looks like a key; the rows never hold one, because config.load() refuses it."""
+    return {"base": settings.base, "setup": [leaks.blanked(command) for command in settings.setup],
+            "test": [leaks.blanked(command) for command in settings.test], "test_minutes": settings.test_minutes,
+            "language": settings.language, "writers": [row.to_dict() for row in settings.writers],
+            "advisers": [row.to_dict() for row in settings.advisers]}
+
+
+def snapshot(repo):
+    """How things stand, as veto status says it, in a dict of JSON values, for veto panel.
+
+    It only reads, so that a page may ask every few seconds: it writes down no move, writes no hook,
+    does not try the door with Git and clears no checkout away. It also answers in safe mode, with a
+    broken door, with settings that cannot be used and where veto is not installed. A part that cannot
+    be read is named in "errors", and the rest is still told.
+    """
+    errors = []
+
+    def part(name, read, otherwise):
+        try:
+            return read()
+        except Exception as error:  # this is for when things are wrong: one part must not hide the others
+            errors.append("%s: %s" % (name, leaks.blanked(str(error)) or type(error).__name__))
+            return otherwise
+
+    repo = part("repository", lambda: Repo(repo.root), repo)  # veto init or uninstall may have run since
+    state = State(repo)
+    record = part("record", lambda: [entry for entry in state.entries()
+                                     if isinstance(entry, dict) and "kind" in entry], [])
+    initialized = repo.base is not None
+    busy = part("lock", lambda: _busy(state), False)
+    safe = part("safe mode", lambda: safe_mode.current(repo), None)
+    door_now, fault, outside, moved = part(
+        "door", lambda: _door_now(repo, state, record, busy),
+        ({"ok": False, "state": "unknown", "detail": "the door cannot be checked", "outside_commits": []},
+         None, None, False))
+
+    def settings():
+        try:
+            return settings_dict(config.load(repo)), None
+        except Attention as bad:
+            return None, leaks.blanked(str(bad))
+
+    configured, config_error = part("settings", settings, (None, "the settings cannot be read"))
+
+    def main_branch():
+        now = repo.branch_tip(repo.base) if initialized else None
+        last = next((entry for entry in reversed(record) if entry["kind"] == "in"), None)
+        return {"commit": now or "", "short": (now or "")[:12], "subject": _subject(repo, now) if now else "",
+                "last_in": None if last is None else
+                {key: last.get(key) for key in ("at", "main", "branches", "tested", "owner", "outside")}}
+
+    main = part("main", main_branch, {"commit": "", "short": "", "subject": "", "last_in": None})
+
+    def version_now():
+        start = versions.last_start(record)
+        new = versions.new_plans(repo, record)
+        return {"open": start["version"] if start else None, "started_at": start["at"] if start else None,
+                "new_plan": new[0] if new else None,
+                "preview_ready": bool(start and initialized and _list_to_show(repo, record, start["version"]))}
+
+    version = part("version", version_now,
+                   {"open": None, "started_at": None, "new_plan": None, "preview_ready": False})
+    looks = part("looks", lambda: _looks(repo, record), [])
+    waiting, gone = part("queue", state.still_waiting, ([], []))
+    queued = part("waiting", lambda: [_queued(repo, entry) for entry in waiting], [])
+    withdrawn = part("withdrawn", lambda: [_queued(repo, entry) for entry in gone], [])
+    # A move that is not written down yet brought the branch in all the same.
+    stands = main["commit"] if moved else _recorded(record)
+    back = part("sent back", lambda: _sent_back(repo, record, stands, waiting) if initialized else [], [])
+    sent_back = part("sent back", lambda: [_back(repo, entry, tip) for entry, tip in back], [])
+
+    def next_steps():
+        if not initialized:
+            return ["veto is not installed in this repository. Run: veto init"]
+        left = None if busy else repo.left_by_merge(repo.home())  # as veto status: not while one is at work
+        if safe:
+            return _steps_in_safe_mode(repo, outside, left)
+        return _next_steps(repo, record, not busy, fault, config_error, outside, left, waiting, back)
+
+    steps = part("next steps", next_steps, [])
+    cleanup = [] if safe else part("cleanup", lambda: _cleanup_commands(repo, record), [])
+    return {"initialized": initialized, "busy": busy,
+            "safe_mode": None if safe is None else
+            {key: getattr(safe, key) for key in ("at", "command", "error", "log", "version")},
+            "door": door_now, "config_error": config_error, "config": configured, "main": main,
+            "version": version, "looks": looks, "waiting": queued, "withdrawn": withdrawn, "sent_back": sent_back,
+            "cleanup_commands": cleanup, "next_steps": steps, "errors": errors, "repository": str(repo.root),
+            "veto": vetolib.VERSION, "checked_at": timestamp()}
+
+
+def _busy(state):
+    """True while a veto command holds the lock under which the main branch moves (State.lock()). Never
+    waits and, unlike State.lock(), creates nothing and clears no checkout away."""
+    try:
+        file = open(state.dir / "lock", "rb")
+    except FileNotFoundError:
+        return False
+    with file:  # closing it lets go again
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: two who ask do not see each other
+        except BlockingIOError:
+            return True
+    return False
+
+
+def _hook_problem(repo):
+    """(what, a sentence) about the first place whose hook is not as it should be, or None."""
+    for place in door.hook_places(repo):
+        if door._in_order(place):
+            continue
+        if not os.path.lexists(place):
+            what, said = "missing", "the hook at %s is missing" % place
+        elif not door.is_ours(place):
+            what, said = "foreign", "%s is a hook that is not veto's" % place
+        elif not os.access(place, os.X_OK):
+            what, said = "not_executable", "the hook at %s is not executable" % place
+        else:
+            what, said = "changed", "the hook at %s is not the one of this veto" % place
+        if not door.can_write(repo, place):
+            fix = ("veto does not write there: the owner has to copy %s there and make it executable."
+                   % door.HOOK_SOURCE)
+        elif what == "foreign":
+            fix = "veto init --yes keeps it and calls it first."
+        else:
+            fix = "veto status writes it again."
+        return what, "%s. %s" % (said, fix)
+    return None
+
+
+def _moved_outside(repo, state, was):
+    """(the door.Outside that door.settle() would raise or None, True if the branch moved in a way that it
+    would write down). Writes nothing, unlike settle()."""
+    base, now = repo.base, repo.branch_tip(repo.base)
+    if _symbolic(repo):
+        return door.Outside("%s became a symbolic ref outside the door: it stood at %s and has to be an "
+                            "ordinary branch there again." % (base, was), was, now), False
+    if now == was:
+        return None, False
+    if now is None:
+        return door.Outside("%s is gone: it stood at %s and has to be put back there." % (base, was),
+                            was, None), False
+    known = repo.rev(was) is not None  # a rewritten commit may be long gone
+    forward = known and repo.is_ancestor(was, now)
+    if forward and (state.approval(was, now) is not None or door._remote_has(repo, now)):
+        return None, True
+    commits = door._listing(repo, was, now) if known else []
+    how = "moved" if forward else "was rewound or rewritten"
+    return door.Outside("%s %s outside the door, from %s to %s." % (base, how, was, now), was, now, commits,
+                        forward=forward), False
+
+
+def _door_now(repo, state, record, busy):
+    """(the "door" of snapshot(), the sentence about a hook that is not in order or None, and what
+    _moved_outside() gives). The hook is read, not tried: veto status tries it."""
+    if repo.base is None:
+        return ({"ok": False, "state": "not_installed", "outside_commits": [],
+                 "detail": "veto is not installed in this repository. Run: veto init"}, None, None, False)
+    hook = _hook_problem(repo)
+    problems = [hook] if hook else []
+    outside, moved, note = None, False, ""
+    was = _recorded(record)
+    if was is None:
+        problems.append(("no_record", "there is no record of where %s stood. Run: veto init" % repo.base))
+    elif busy:  # a move that is under way looks like one from outside
+        if repo.branch_tip(repo.base) != was:
+            note = "a veto command is moving %s; it is compared with the record when that is done" % repo.base
+    else:
+        outside, moved = _moved_outside(repo, state, was)
+        if outside:
+            problems.append(("outside", str(outside)))
+        elif moved:
+            note = "%s moved with veto's approval and that is not written down yet; veto status does it" % repo.base
+    found = {"ok": not problems, "state": problems[0][0] if problems else "unrecorded" if moved else "locked",
+             "detail": " ".join([said for _, said in problems] + ([note] if note else [])),
+             "outside_commits": [{"commit": commit, "short": commit[:12], "title": title}
+                                 for commit, title in (outside.commits if outside else [])]}
+    return found, hook[1] if hook else None, outside, moved
+
+
+def _subject(repo, commit):
+    found = repo.git("log", "-1", "--no-show-signature", "--format=%s", commit, ok=False)
+    return found.stdout.rstrip("\n") if found.returncode == 0 else ""
+
+
+def _queued(repo, entry):
+    return {"branch": entry["branch"], "commit": entry["commit"], "short": entry["commit"][:12],
+            "subject": _subject(repo, entry["commit"]), "at": entry["at"],
+            "deleted": repo.branch_tip(entry["branch"]) is None}
+
+
+def _back(repo, back, tip):
+    """One "back" entry that still stands, for the "sent_back" of snapshot()."""
+    reason, advice = REASONS.get(back.get("why"), (back.get("why"), ""))
+    return {"branch": back["branch"], "commit": back.get("commit"), "short": (back.get("commit") or "")[:12],
+            "why": back.get("why"), "reason": reason, "advice": advice,
+            "detail": [str(line) for line in back.get("detail") or []], "log": back.get("log"),
+            "log_tail": _log_tail(repo, back.get("log")), "at": back.get("at"), "tip": tip,
+            "changed": tip != back.get("commit")}
+
+
+def _log_tail(repo, log):
+    """The last lines of the test output that a "back" entry names, anything that looks like a key blanked;
+    [] without such a file. Only a .log file is read, where the entry says or in .shared_agent/logs."""
+    if not isinstance(log, str) or not log.endswith(".log"):
+        return []
+    for path in (repo.root / log, repo.root / ".shared_agent" / "logs" / Path(log).name):
+        if path.is_file():  # no pipe or device, which reading would hang on
+            return [leaks.blanked(line) for line in log_tail(path)]
+    return []
+
+
+def _looks(repo, record):
+    """The latest looks that count now: those of the open version, or else those at the new plans."""
+
+    def summary(look):
+        parts = [{"feature": part.get("feature"), "agent": part.get("agent"), "model": part.get("model"),
+                  "mode": part.get("mode"), "effort": part.get("effort"),
+                  "answered": versions.part_answered(repo, part), "answer_file": part.get("answer_file")}
+                 for part in look["parts"]]
+        return {"what": look["what"], "version": look["version"], "at": look.get("at"),
+                "answered": all(part["answered"] for part in parts), "parts": parts}
+
+    opened = versions.open_version(record)
+    if opened:
+        found = (versions.last_look(record, what, opened) for what in ("plan", "code"))
+        return [summary(look) for look in found if look]
+    found = []
+    for version in versions.new_plans(repo, record):
+        latest = versions.latest_plan_look(repo, record, version)
+        if latest is None:
+            continue
+        asked = versions.last_look(record, "plan", version)
+        entry = summary(asked) if asked else {"what": "plan", "version": version, "at": None, "parts": []}
+        if not entry["parts"]:  # advice that was saved by hand
+            entry["parts"] = [{"feature": None, "agent": None, "model": None, "mode": None, "effort": None,
+                               "answered": latest.answered,
+                               "answer_file": latest.path.relative_to(repo.root).as_posix()}]
+        entry["answered"] = latest.answered
+        found.append(entry)
+    return found

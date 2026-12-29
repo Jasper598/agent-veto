@@ -10,6 +10,8 @@ import io
 import json
 import os
 import shlex
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -583,9 +585,25 @@ class Panel(helpers.TestCase):
     def test_it_opens_in_safe_mode(self):
         project = self.project()
         safe_mode.enter(project.repo(), "merge", ValueError("broken"))
-        done = project.veto("panel", "--no-open")
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("veto is in safe mode", done.stdout)
+        # It serves until Ctrl+C, so it gets one as soon as it has said that it listens.
+        process = subprocess.Popen(
+            [sys.executable, str(helpers.SKILL / "scripts" / "veto.py"), "panel", "--no-open"], cwd=project.root,
+            text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        watchdog = threading.Timer(60, process.kill)
+        watchdog.start()
+        self.addCleanup(watchdog.cancel)
+        said = ""
+        for line in iter(process.stdout.readline, ""):
+            said += line
+            if line.startswith("Press Ctrl+C"):
+                break
+        process.send_signal(signal.SIGINT)
+        out, err = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, said + out + err)
+        self.assertIn("veto is in safe mode", said)
 
     def test_a_fault_in_it_shuts_no_door(self):
         project = self.project()

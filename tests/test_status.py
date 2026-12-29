@@ -12,6 +12,7 @@ import merge_helpers
 from merge_helpers import BROKEN, answers, good
 from stand_ins import script
 from vetolib import install, safe_mode
+from vetolib.status import snapshot
 
 NOTHING_BACK = "sent back and not fixed: nothing"
 
@@ -391,6 +392,29 @@ class TheSettings(Status):
             out = self.status(project, code=2)
             for part in ("door: locked", "settings: ", said, "waiting to go in (1)", "config.toml"):
                 self.assertIn(part, out)
+
+
+class TheSnapshot(Status):
+    def same_next_steps(self, project, code=0):
+        """snapshot(), which veto panel shows, gives the next steps that veto status prints."""
+        found = snapshot(project.repo())
+        done = project.veto("status")
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        self.assertEqual(found["errors"], [])
+        self.assertEqual("".join("  - %s\n" % step for step in found["next_steps"]),
+                         done.stdout.partition("\nnext:\n")[2])
+
+    def test_it_says_what_to_do_next_as_status_does(self):
+        project = self.shop()
+        self.same_next_steps(project)
+        project.work("broken", dict(BROKEN))
+        self.merge(project, "broken", code=1)
+        project.state().hand_in("later", project.work("later", good("later")))
+        self.same_next_steps(project)
+        project.unguarded("commit", "--quiet", "--allow-empty", "-m", "from somewhere")
+        self.same_next_steps(project, code=2)
+        safe_mode.enter(project.repo(), "merge", ValueError("it broke"))
+        self.same_next_steps(project, code=2)
 
 
 class TheDoor(Status):
