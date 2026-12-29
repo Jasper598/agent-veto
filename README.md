@@ -95,10 +95,10 @@ Once installed, you never have to type `veto` commands:
 
 ## Your dashboard: `veto panel`
 
-Tell your AI **"Open the agent-veto panel"**, or run
-`python3 skills/agent-veto/scripts/veto.py -C <your project> panel` from a clone of this repository (with
-`python` in place of `python3` [on Windows](#on-windows)). A page opens in your browser, served by your own
-computer only (`127.0.0.1`), with nothing to install.
+Tell your AI **"Open the agent-veto panel"**, or run it from a clone of this repository:
+`python3 skills/agent-veto/scripts/veto.py -C "/path/to/your project" panel` on macOS and Linux,
+`python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel` [on Windows](#on-windows).
+A page opens in your browser, served by your own computer only (`127.0.0.1`), with nothing to install.
 
 - **See where things stand:** whether `main` is locked, which version is open, what is waiting, which
   branches were sent back (with the end of their test output) and what to do next. It opens even in safe
@@ -175,9 +175,9 @@ api_key_env = "ZHIPUAI_API_KEY"
 **Your own command,** with a model on your own computer (Ollama) as the backup reviewer. Put your command in
 place of `my-agent`. A reviewing command runs in a throwaway copy of your project, with your permissions:
 it reads the question on standard input and prints its answer (or writes it to the file that
-`$VETO_OUTPUT_FILE` names, `%VETO_OUTPUT_FILE%` [on Windows](#on-windows)). A writing command is run by
-your lead AI in the writer's workspace, with the task on standard input. Commands and APIs are asked from
-your computer, also inside Orca.
+`$VETO_OUTPUT_FILE` names, `%VETO_OUTPUT_FILE%` [on Windows](#on-windows)). The question is UTF-8 text, and
+the answer must be too. A writing command is run by your lead AI in the writer's workspace, with the task
+on standard input. Commands and APIs are asked from your computer, also inside Orca.
 
 ```toml
 [[writers]]
@@ -248,6 +248,10 @@ can do all of this for you. What differs from macOS and Linux:
   in quotes, as the path may hold spaces. For a PowerShell script in your project, use
   `command = "powershell -NoProfile -File review.ps1"`; in the script the variable is `$env:VETO_PROMPT_FILE`.
   Add `-ExecutionPolicy Bypass` if Windows refuses to run scripts.
+- **Have a reviewing command answer in UTF-8,** or Chinese and other non-English text comes out garbled. Run
+  a Python one as `python -X utf8 review.py`. In a PowerShell one, read the question with
+  `Get-Content -Raw -Encoding UTF8 -LiteralPath $env:VETO_PROMPT_FILE` and write the answer with
+  `[IO.File]::WriteAllText($env:VETO_OUTPUT_FILE, $answer, [Text.UTF8Encoding]::new($false))`.
 - **A project moved from WSL or Linux** keeps its settings: where `setup` or `test` in
   `.shared_agent/config.toml` say `python3`, write `python`.
 
@@ -262,20 +266,23 @@ new windows; open a new one, and restart your AI tool or Orca.
 git clone https://github.com/Jasper598/agent-veto.git "$env:USERPROFILE\agent-veto"
 ```
 
-So that your AI can act as the lead, copy the skill into its skills folder. This is Claude Code's; for Codex
-use `.agents\skills`, for Antigravity `.gemini\config\skills`, for OpenCode `.config\opencode\skills`.
+So that your AI can act as the lead, copy the skill into its skills folder, and run veto from that copy.
+The next two blocks use Claude Code's folder, `.claude\skills`. For another tool, write its folder there in
+both: Codex `.agents\skills`, Antigravity `.gemini\config\skills`, OpenCode `.config\opencode\skills`. The
+copy block must print `True`.
 
 <!-- windows: copy -->
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
-Copy-Item -Recurse -Force "$env:USERPROFILE\agent-veto\skills\agent-veto" "$env:USERPROFILE\.claude\skills"
+Copy-Item -LiteralPath "$env:USERPROFILE\agent-veto\skills\agent-veto" -Destination "$env:USERPROFILE\.claude\skills" -Recurse -Force -ErrorAction Stop
+Test-Path -LiteralPath "$env:USERPROFILE\.claude\skills\agent-veto\scripts\veto.py"
 ```
 
 Set up the short name `veto` (add the line to your PowerShell `$PROFILE` to keep it):
 
 <!-- windows: helper -->
 ```powershell
-function veto { python "$env:USERPROFILE\agent-veto\skills\agent-veto\scripts\veto.py" @args }
+function veto { python "$env:USERPROFILE\.claude\skills\agent-veto\scripts\veto.py" @args }
 python --version
 git --version
 ```
@@ -283,20 +290,32 @@ git --version
 To update veto later: `git -C "$env:USERPROFILE\agent-veto" pull`, copy the skill again, and run
 `veto init --yes` in each project.
 
-Then go to your project's folder with `cd`, read what `veto init` proposes, lock `main` and try the lock. The
-commit must be refused by a line that starts with `agent-veto:`.
+Then go to your project's folder with `cd` and paste the next block. It shows what `veto init` proposes,
+locks `main` and tries the lock with an empty commit (to read the proposal before anything changes, run the
+first line on its own). That commit is tried only if the install worked and you are on the locked branch,
+and it leaves your staged files alone (`git commit --only`). It must be refused by a line that starts with
+`agent-veto:`.
 
 <!-- windows: lock -->
 ```powershell
 veto init
-veto init --yes
-git commit --allow-empty -m "try the lock"
+if ($LASTEXITCODE -eq 0) { veto init --yes }
+if ($LASTEXITCODE -eq 0 -and (git branch --show-current) -eq (git config agent-veto.base)) {
+    git commit --allow-empty --only -m "direct"
+}
 veto status
 ```
 
-For the dashboard, run `veto panel` in that folder, or, without the short name,
-`python skills/agent-veto/scripts/veto.py -C "<your project>" panel` from a clone of this repository.
-`Ctrl+C` stops it.
+Look at the `test commands:` line that was printed. veto finds the tests of npm, pnpm, Yarn and Bun
+projects, pytest, Cargo, Go and `make test`. If it says `none` or misses yours, change the `test` line in
+`.shared_agent\config.toml`, for example to `test = ["python -m unittest discover -s tests"]`; without a
+test command, changes go in untested. Then make sure it really tests: make a throwaway worktree
+(`git worktree add --detach ..\veto-check`), break something there on purpose, run the command in it and
+watch it fail, then remove it (`git worktree remove --force ..\veto-check`).
+
+For the dashboard, run `veto panel` in your project's folder, or, without the short name,
+`python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel` from a clone of this
+repository. `Ctrl+C` stops it.
 
 ## Your own changes, safe mode and uninstalling
 
@@ -307,24 +326,26 @@ the [manual walkthrough](#manual-walkthrough-and-command-reference) (for PowerSh
 ### Letting in your own work
 
 The door is locked for you too. You let your own work in with your word. **Pick only the one that
-matches:**
+matches.** Keep your words in single quotes `'...'`: in double quotes, PowerShell and the macOS and Linux
+shells read `$200` as a variable, and the amount is lost. Words with an apostrophe go in double quotes.
+Windows PowerShell also loses a `"` inside your words, and CMD takes only double quotes.
 
 Your uncommitted changes in the checkout of `main`:
 
 ```bash
-veto allow --said "Let my edit in"
+veto allow --said 'Let my edit in'
 ```
 
 A branch, let in without testing it:
 
 ```bash
-veto allow subtract --said "Let the branch subtract in without tests"
+veto allow subtract --said 'Let the branch subtract in without tests'
 ```
 
 Commits that are on `main` without having come through the door:
 
 ```bash
-veto allow --outside --said "Those commits on main are mine, keep them"
+veto allow --outside --said 'Those commits on main are mine, keep them'
 ```
 
 For uncommitted changes, veto takes what you staged or, if nothing is staged, every changed or deleted
@@ -361,7 +382,7 @@ details stay in a log on your computer.
 If there is a newer veto, update first. Then, on your word only:
 
 ```bash
-veto init --yes --said "I have read what happened, carry on"
+veto init --yes --said 'I have read what happened, carry on'
 veto status
 ```
 
@@ -411,7 +432,7 @@ In PowerShell, in the project's main folder:
 
 <!-- windows: keep -->
 ```powershell
-Add-Content .git\info\exclude "`n.shared_agent/"
+Add-Content -LiteralPath "$PWD\.git\info\exclude" -Value "`n.shared_agent/"
 git status
 ```
 
@@ -474,7 +495,7 @@ For OpenCode (it also reads the Claude Code and Codex folders above):
 mkdir -p ~/.config/opencode/skills && cp -R ~/agent-veto/skills/agent-veto ~/.config/opencode/skills/
 ```
 
-The tool is run as `python3 <path-to-skills>/agent-veto/scripts/veto.py -C <repo> <command>`. Everything
+The tool is run as `python3 "<path-to-skills>/agent-veto/scripts/veto.py" -C "<repo>" <command>`. Everything
 below uses a short name for it. Paste this into your terminal (add it to `~/.bashrc` or `~/.zshrc` to
 keep it). If your AI installed the skill already, point it at the `veto.py` in that skills folder.
 
@@ -489,7 +510,7 @@ To update veto later: `git -C ~/agent-veto pull`, copy the skill again, and run 
 project.
 
 Without `-C`, veto works on the repository you are in. From anywhere else, name it:
-`veto -C ~/demo status`.
+`veto -C "$HOME/demo" status`.
 
 ### 1. A project with a first commit
 
@@ -811,7 +832,7 @@ fast-forward to commits that remote already has.
 | `veto uninstall` | List what would be removed |
 | `veto uninstall --yes` | Remove it |
 
-`-C <repo>` goes before the command. Options must be written out in full: `--y` is not `--yes`.
+`-C "<repo>"` goes before the command. Options must be written out in full: `--y` is not `--yes`.
 
 | Exit code | Meaning |
 |-----------|---------|
