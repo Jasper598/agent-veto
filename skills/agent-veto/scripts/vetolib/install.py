@@ -14,12 +14,14 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from vetolib import config, door, owner, safe_mode
+from vetolib import agents, config, door, owner, safe_mode
 from vetolib.repo import Attention, Repo
 from vetolib.state import State, remove_temporary_files, replace_file
 
 EXCLUDED = (".shared_agent/", ".worktrees/")
 BEFORE = ".before-veto"
+# The models that veto init names for the two tools it knows well: (the one that writes, the one that advises).
+MODELS = {"claude": ("claude-sonnet-5-6", "claude-opus-5-6"), "codex": ("gpt-6.3-astra", "gpt-6.3-astra")}
 
 
 def run(repo, args):
@@ -133,13 +135,59 @@ def _where_to_look(repo, base):
     return repo.root, "%s %s: looked at the files of %s for the tests." % (base, why, current)
 
 
-def _new_settings(base, setup, test, clis):
-    """The text of a new config.toml (handbook appendix A)."""
+def _usual_roles(tools):
+    """(writer, advisers) from claude and codex, of which `tools` has at least one; each (agent, model,
+    effort)."""
+    writer = "claude" if "claude" in tools else "codex"
+    return ((writer, MODELS[writer][0], "high"),
+            [(agent, MODELS[agent][1], "high") for agent in ("codex", "claude") if agent in tools])
+
+
+def _other_roles(repo, clis):
+    """(writer, advisers, tools of Orca that they use) when there is no claude or codex command here: from
+    what Orca can start in this repository, or from other tools. An adviser is only one that veto look
+    can ask here.
+
+    Raises:
+        Attention: nothing here can write and give advice. The message says what is missing.
+    """
+    catalog = agents.discover_catalog(repo)
+    usable = [entry for entry in catalog["installed"] if entry["where"] != "orca" or entry["can_advise_orca"]]
+    advising = [entry for entry in usable if entry["can_advise_orca"] or entry["can_advise_local"]]
+    known = [entry["agent"] for entry in advising if entry["agent"] in MODELS]
+    if known:
+        return (*_usual_roles(known), known)
+    # opencode first, which also runs outside Orca, then what Orca has; antigravity last.
+    order = {"opencode": 0, "opencode2": 1, "antigravity": 3}
+    roles = [(entry, (entry["agent"], entry["models"][0]["id"], ""))
+             for entry in sorted(usable, key=lambda entry: order.get(entry["agent"], 2)) if entry["models"]]
+    advisers, families = [], set()
+    for entry, role in roles:
+        family = entry["agent"].rstrip("2")  # opencode and opencode2 are one tool
+        if entry in advising and family not in families and len(advisers) < 2:
+            advisers.append(role)
+            families.add(family)
+    if not advisers:
+        missing = "neither the claude nor the codex command is installed"
+        silent = [entry["agent"] for entry in advising if not entry["models"]]
+        if silent:
+            missing += ", and %s listed no model: sign in to it, or try again if Orca was slow" % " and ".join(silent)
+        elif clis or usable:
+            missing += (", and nothing else here can be asked for advice (found: %s): outside Orca veto look asks "
+                        "only claude, codex and opencode" % ", ".join(clis or [e["agent"] for e in usable]))
+        raise Attention("%s. Install claude, codex or opencode and sign in, open this repository in Orca, or write "
+                        "%s yourself with a command or api_base adviser; then run veto init again."
+                        % (missing, config.PATH))
+    writer = next(role for _, role in roles)
+    return writer, advisers, [entry["agent"] for entry, role in roles
+                              if entry["where"] == "orca" and role in [writer, *advisers]]
+
+
+def _new_settings(base, setup, test, writer, advisers):
+    """The text of a new config.toml (handbook appendix A). Each role is (agent, model, effort)."""
     def value(item):
         return json.dumps(item, ensure_ascii=False)
 
-    writer = ("claude", "claude-sonnet-5-6") if "claude" in clis else ("codex", "gpt-6.3-astra")
-    advisers = [a for a in (("codex", "gpt-6.3-astra"), ("claude", "claude-opus-5-6")) if a[0] in clis]
     lines = [
         "base = %s  # the branch the door protects" % value(base),
         'setup = %s  # run first in a fresh checkout, e.g. ["pnpm install --frozen-lockfile"]' % value(setup),
@@ -153,9 +201,9 @@ def _new_settings(base, setup, test, clis):
               ("advisers", "Who gives advice, in order: the next one only when the one before cannot.", advisers)]
     for name, comment, entries in tables:
         lines += ["", "# " + comment]
-        for agent, model in entries:
+        for agent, model, effort in entries:
             lines += ["[[%s]]" % name, "agent = %s" % value(agent), "model = %s" % value(model),
-                      'effort = "high"', ""]
+                      *(["effort = %s" % value(effort)] if effort else []), ""]
         lines.pop()
     return "\n".join(lines) + "\n"
 
@@ -203,23 +251,27 @@ class _Plan:
     test: list
     note: "str | None"  # where the tests were looked for, when not on the main branch
     clis: list
+    orca: list  # tools of Orca that the new settings use
     hooks: list  # of (place, action)
     lines: list  # for info/exclude, those that are not there yet
 
 
 def _plan(repo):
     """Look at the repository and decide what to do. Changes nothing."""
-    clis = [name for name in ("claude", "codex") if shutil.which(name)]
-    if not clis:
-        raise Attention("neither the claude nor the codex command is installed. Install one of them and "
-                        "sign in, then run veto init again.")
-    base = _base_branch(repo)
+    clis = [name for name in agents.COMMANDS if shutil.which(name)]
     existing = _read(repo.root / config.PATH)
+    writer, advisers, orca = None, [], []
+    if existing is None:  # settings that are there may name any tool, command or API
+        if "claude" in clis or "codex" in clis:
+            writer, advisers = _usual_roles(clis)
+        else:
+            writer, advisers, orca = _other_roles(repo, clis)
+    base = _base_branch(repo)
     note = None
     if existing is None:
         folder, note = _where_to_look(repo, base)
         setup, test = _detect_tests(folder)
-        settings = _new_settings(base, setup, test, clis)
+        settings = _new_settings(base, setup, test, writer, advisers)
     else:
         loaded = config.load(repo)
         if loaded.base != base:
@@ -233,7 +285,7 @@ def _plan(repo):
             wanted += _exclude_lines_for(repo, place)
     present = {line.rstrip() for line in (_read(_exclude_file(repo)) or b"").split(b"\n")}
     lines = [line for line in dict.fromkeys(wanted) if os.fsencode(line) not in present]
-    return _Plan(base, settings, existing is None, test, note, clis, hooks, lines)
+    return _Plan(base, settings, existing is None, test, note, clis, orca, hooks, lines)
 
 
 def _by_hand(place):
@@ -250,7 +302,9 @@ def _show(repo, plan):
     print("  test commands: %s" % (", ".join(plan.test) or "none"))
     if plan.note:
         print("    %s" % plan.note)
-    print("  installed CLIs: %s" % ", ".join(plan.clis))
+    print("  installed CLIs: %s" % (", ".join(plan.clis) or "none"))
+    if plan.orca:
+        print("  agents of Orca: %s" % ", ".join(plan.orca))
     if not plan.test:
         print("\nThere is no test command. Without tests nothing checks a small change: only passwords and "
               "conflicts are looked at, and every entry is recorded as untested.")

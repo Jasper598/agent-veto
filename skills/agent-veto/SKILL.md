@@ -18,6 +18,7 @@ Run commands as `python3 <skill_dir>/scripts/veto.py -C <repository> <command>`,
 | Command | What it does |
 | --- | --- |
 | `veto status` | Shows how things stand and what is next. Runs no tests, moves nothing |
+| `veto panel [--port <n>] [--no-open]` | A page on this computer to see how things stand and choose who writes and advises |
 | `veto init`, then `veto init --yes` | Lists what installing would change, then does it. In safe mode `--yes` also needs `--said '<words>'` or `--item <n>`, and ends it |
 | `veto look plan <version>` | Another AI looks at the plan |
 | `veto look code <version> [--feature '<name>=<branch>,<branch>']...` | Another AI looks at the code. Either look takes `--name '<title>'`; `--next` asks the next adviser what was not answered |

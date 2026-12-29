@@ -33,8 +33,8 @@ class Templates(LookCase):
                          ("plan", "v1", project.rev(), None))
         self.assertEqual(entry["parts"], [{
             "feature": None, "branches": [], "agent": "codex", "model": "answers", "effort": "high",
-            "task_file": ".shared_agent/looks/v1/plan-1.task.md", "answer_file": ".shared_agent/looks/v1/plan-1.md",
-            "dispatch": None, "workspace": None}])
+            "adviser_index": 0, "mode": "cli", "task_file": ".shared_agent/looks/v1/plan-1.task.md",
+            "answer_file": ".shared_agent/looks/v1/plan-1.md", "dispatch": None, "workspace": None}])
 
     def test_a_nonce_that_something_filled_in_holds_is_not_used(self):
         with mock.patch.object(look.secrets, "token_hex", side_effect=["aaaa", "bbbb"]):

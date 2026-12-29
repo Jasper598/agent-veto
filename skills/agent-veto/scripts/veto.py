@@ -1,7 +1,8 @@
 """agent-veto: the one entry point. Exit codes: 0 done, 1 sent back, 2 somebody has to act.
 
 Each command is a module in vetolib with run(repo, args) returning 0 or 1; init and uninstall
-are both in vetolib/install.py. args has .command, .repository and:
+are both in vetolib/install.py, and panel has cmd_panel(repo, port=, open_browser=) instead. args has
+.command, .repository and:
     init:             .yes (bool), and at most one of .item (str) and .said (str)
     uninstall:        .yes (bool)
     merge:            .branches (list of names, possibly empty)
@@ -11,6 +12,7 @@ are both in vetolib/install.py. args has .command, .repository and:
     start:            .version, exactly one of .item (str) and .said (str), and .no_look (bool)
     release:          .version, at most one of .item (str) and .said (str), and .no_look (bool)
     status:           nothing more
+    panel:            .port (int, 0 for any free one) and .no_open (bool)
 
 merge, allow, look, start, release, init --yes and uninstall --yes go into safe mode
 (vetolib/safe_mode.py) on an error that veto did not foresee.
@@ -32,7 +34,7 @@ try:
     import os
     import traceback
 
-    from vetolib import allow, door, install, look, merge, release, safe_mode, start, status, updates
+    from vetolib import allow, door, install, look, merge, panel, release, safe_mode, start, status, updates
     from vetolib.repo import Attention, Repo
     from vetolib.state import State
 except Exception:  # never 1, which would blame a change for this
@@ -43,9 +45,17 @@ except Exception:  # never 1, which would blame a change for this
     sys.exit(2)
 
 COMMANDS = {"init": install, "uninstall": install, "merge": merge, "allow": allow, "look": look, "start": start,
-            "release": release, "status": status}
+            "release": release, "status": status, "panel": panel}
 # These change things whatever their options: they stop in safe mode, and a fault in them leads into it.
 CHANGING = ("merge", "allow", "look", "start", "release")
+# These open also in safe mode or with a broken door, and show what is wrong, so that it can be fixed.
+SHOWING = ("status", "panel")
+
+
+def _port(text):
+    if not (text.isascii() and text.isdigit() and int(text) <= 65535):
+        raise argparse.ArgumentTypeError("a port is a number from 0 to 65535, not %r" % text)
+    return int(text)
 
 
 def parse(argv):
@@ -89,6 +99,9 @@ def parse(argv):
         word.add_argument("--said", metavar="TEXT", help="the owner's own words")
         command.add_argument("--no-look", action="store_true", help="the owner says that no look is needed")
     commands.add_parser("status", help="the door, the queue and what to do next", **exact)
+    page = commands.add_parser("panel", help="a page on this computer to see the project and choose the AIs", **exact)
+    page.add_argument("--port", type=_port, default=0, metavar="N", help="the port on 127.0.0.1 (default: a free one)")
+    page.add_argument("--no-open", action="store_true", help="do not open the browser")
     return parser.parse_args(argv)
 
 
@@ -98,8 +111,11 @@ def _check_door(repo, command):
     try:
         door.check(repo, State(repo), written)
     except Attention:
-        # status goes on: it says what is wrong with each place, along with everything else.
-        if command != "status" or repo.base is None:
+        # status and panel go on: they say what is wrong with each place, along with everything else.
+        if command not in SHOWING or repo.base is None:
+            raise
+    except OSError:
+        if command != "panel":
             raise
     finally:
         for place in written:
@@ -120,13 +136,16 @@ def _run(args):
         repo = Repo(args.repository)
         if args.command in CHANGING:
             safe_mode.require_none(repo)  # before anything is looked at, written or queued
-        elif args.command == "status":
+        elif args.command in SHOWING:
             safe = safe_mode.current(repo)
             if safe:  # first, so that it is said whatever else goes wrong
                 print(safe_mode.message(repo, safe), end="\n\n", flush=True)
         if command is not install:
             _check_door(repo, args.command)
-        code = command.run(repo, args)
+        if command is panel:
+            code = panel.cmd_panel(repo, port=args.port, open_browser=not args.no_open)
+        else:
+            code = command.run(repo, args)
         if code not in (0, 1):
             raise ValueError("%s.run returned %r, not 0 or 1" % (command.__name__, code))
         return code

@@ -318,7 +318,8 @@ def kill_group(process):
 def run_tests(repo, state, settings, commit, told):
     """One full test run of `commit`: `setup`, then `test`, on a fresh temporary checkout.
 
-    Each command runs in a shell at the top of the checkout, without the GIT_ variables and without
+    Each command runs in a shell at the top of the checkout, without the GIT_ variables, without the
+    variables that hold the keys of the advisers (what is tested is not trusted with them) and without
     input, in a process group of its own; all of them together have settings.test_minutes. Whatever
     they started is stopped when the run is over. All output goes to a new log in .shared_agent/logs.
 
@@ -338,7 +339,8 @@ def run_tests(repo, state, settings, commit, told):
     folder = repo.root / ".shared_agent" / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / ("%s-%s.log" % (timestamp().replace(":", ""), commit[:12]))
-    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    keys = config.key_variables(settings)
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_") and name not in keys}
     with open(log, "ab") as output, state.temporary_checkout(commit, "merge") as checkout:
         started = []
         try:

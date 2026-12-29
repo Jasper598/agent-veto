@@ -80,7 +80,7 @@ class Load(helpers.TestCase):
                                ("test_minutes = 30", "test_minutes = 1" + "0" * 400, "test_minutes"),
                                ('language = "Simplified Chinese"', 'language = ""', "language"),
                                ("secrets_ok = []", "secrets_ok = {}", "secrets_ok"),
-                               ('agent = "codex"', 'agent = "agy"', "advisers[1].agent"),
+                               ('agent = "codex"', 'agent = "api"', "advisers[1].agent"),  # without api_base
                                ('effort = "high"', "effort = 3", "writers[1].effort")):
             self.wrong(FULL.replace(old, new, 1), name)
         self.wrong("writers = []\n" + FULL.split("[[writers]]")[0], "writers")

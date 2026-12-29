@@ -35,10 +35,17 @@ SECRETS = {
                    join("sk-svcacct-", A[:80])],
     "Anthropic key": [join("sk-ant-", "api03-", A[:90]), join("sk-ant-", "oat01-", A[:90]),
                       join("sk-ant-", A[:60])],
+    "OpenRouter key": [join("sk-or-v1-", A[:64])],
+    "API key": [join("sk-", A[:32]), join("sk-", "a" * 32)],  # as DeepSeek, Zhipu, Moonshot and others give
+    "password in a URL": [join("https://", "me:", A[:16], "@example.com/v1"),
+                          join("url = 'http://", "me:", "p%40ss", "@db.example.com'")],
 }
 HARMLESS = ["AKIA is how they start", "-----BEGIN CERTIFICATE-----", "-----BEGIN PUBLIC KEY-----",
             "xoxb-your-token-here", "sk-proj-...", "task-proj-" + A[:40], "disk-" + A[:48],
-            "aws_secret_access_key = os.environ['AWS_SECRET_ACCESS_KEY']", "ghp_xxx", A[:60]]
+            "aws_secret_access_key = os.environ['AWS_SECRET_ACCESS_KEY']", "ghp_xxx", A[:60],
+            ".sk-circle-bounce-delay-animation {}", "https://me:$TOKEN@example.com/repo", "https://me:***@host",
+            "https://me:<password>@host", "https://${USER}:${PASSWORD}@host", "https://example.com:8080/a@b",
+            "git@example.com:owner/repo.git"]
 
 
 class Leaks(helpers.TestCase):
