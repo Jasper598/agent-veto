@@ -122,6 +122,11 @@ for npm, pnpm, Yarn and Bun projects, pytest, Cargo, Go and `make test`. This de
 `unittest`, so write the settings yourself. **Paste one of the next two blocks**, for the CLI you have
 (either one, if you have both).
 
+> [!IMPORTANT]
+> **Replacing the whole file, as these two blocks do, is only for this calculator tutorial.** In an existing
+> project, edit **only** the `[[writers]]` and `[[advisers]]` sections of `.shared_agent/config.toml`, and
+> keep the project's `base`, `setup` and `test` settings as they are.
+
 Claude only:
 
 <!-- walkthrough: config claude -->
@@ -344,11 +349,15 @@ The lead then works the same way, with Orca's own tools:
   veto reads your words from Orca. One answer covers one thing.
 - `veto status` prints the `orca worktree rm` commands for adviser workspaces that are finished.
 
-For the next version, with an example branch `multiply`:
+For the next version, with an example branch `multiply`. `12` and `13` are only examples: **put your own
+item numbers after `--item`**, those of the items you answered.
 
 ```bash
 veto look plan v0.2.0 --name "Opinion on the v0.2.0 plan"
 veto start v0.2.0 --item 12
+# A writer now commits the multiplication change on the branch multiply. Let it into main before the
+# look at the code: veto look code stops while nothing new is on main.
+veto merge multiply
 veto look code v0.2.0 --feature 'multiplication=multiply'
 veto release v0.2.0
 veto release v0.2.0 --item 13
@@ -376,25 +385,37 @@ that no look is needed.
 | `generated` | files left out of looks at the code (optional) |
 
 With both CLIs installed, `veto init` picks `claude` to write and both to advise. If you pay for only one
-of them, use its block from step 2 of the quickstart.
+of them, edit only the `[[writers]]` and `[[advisers]]` sections so that they name that one, as the blocks
+in step 2 of the quickstart do. Keep your `base`, `setup` and `test`: pasting a whole block from there
+would replace them.
 
 ## Overrides, safe mode and uninstalling
 
 ### Letting in your own work
 
-The door is locked for you too. You let your own work in with your word:
+The door is locked for you too. You let your own work in with your word. **Pick only the one that
+matches:**
+
+Your uncommitted changes in the checkout of `main`:
 
 ```bash
 veto allow --said "Let my edit in"
+```
+
+A branch, let in without testing it:
+
+```bash
 veto allow subtract --said "Let the branch subtract in without tests"
+```
+
+Commits that are on `main` without having come through the door:
+
+```bash
 veto allow --outside --said "Those commits on main are mine, keep them"
 ```
 
-- Without a branch, it takes your uncommitted changes in the checkout of `main`: what you staged or, if
-  nothing is staged, every changed or deleted file that Git already tracks. New files are only listed;
-  `git add` the ones that belong first.
-- With a branch, it takes that branch without testing it.
-- `--outside` claims commits that are on `main` without having come through the door.
+For uncommitted changes, veto takes what you staged or, if nothing is staged, every changed or deleted
+file that Git already tracks. New files are only listed; `git add` the ones that belong first.
 
 One answer covers one thing. A possible password or key is pointed out, not blocked. What comes in this
 way has not been tested; `veto release` tests it and names it.
@@ -460,9 +481,15 @@ rm -rf .shared_agent
 
 Or keep it, hidden from Git:
 
+<!-- walkthrough: keep -->
 ```bash
-printf '.shared_agent/\n' >> .git/info/exclude
+printf '\n.shared_agent/\n' >> "$(git rev-parse --git-common-dir)/info/exclude"
+git status
 ```
+
+`git status` must not list `.shared_agent/`: check that before you run `git add`. The entry gets a line of
+its own even if the file does not end with a new line, and from a linked worktree the command finds the
+same file.
 
 ### Last resort: switching the lock off
 
