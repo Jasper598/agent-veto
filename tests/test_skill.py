@@ -25,8 +25,20 @@ def commands():
 
 class Skill(unittest.TestCase):
     def test_it_is_shorter_than_in_v0_1_0(self):
-        self.assertLess(len(TEXT.splitlines()), 137)
-        self.assertLess(len(TEXT), 14649)
+        self.assertLessEqual(len(TEXT.splitlines()), 130)
+        self.assertLessEqual(len(TEXT), 13800)
+
+    def test_it_says_what_differs_on_windows(self):
+        [compatibility] = re.findall(r"(?m)^compatibility: (.+)$", TEXT.decode())
+        self.assertIn("native Windows", compatibility)
+        for said in ("python", "cmd.exe", 'powershell -NoProfile -Command "..."', '"'):
+            self.assertIn(said, SPANS)
+
+    def test_the_paths_in_its_commands_are_quoted(self):
+        for span in SPANS:
+            if " " in span:  # a command; a user folder on Windows often has a space
+                with self.subTest(span):
+                    self.assertNotRegex(re.sub(r'"[^"]*"', "", span), "<(repository|skill_dir|dir|task)>")
 
     def test_every_command_and_option_it_names_is_taken_by_veto(self):
         known = commands()
@@ -52,6 +64,14 @@ class Skill(unittest.TestCase):
         look = (helpers.SKILL / "scripts" / "vetolib" / "look.py").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"(?<![A-Z_])VETO_[A-Z_]+", TEXT.decode())),
                          set(re.findall(r"(?<![A-Z_])VETO_[A-Z_]+(?==)", look)))
+
+
+class Workflow(unittest.TestCase):
+    def test_github_runs_the_tests_on_three_systems_with_the_python_of_the_matrix(self):
+        text = (helpers.SKILL.parents[1] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("os: [ubuntu-latest, macos-latest, windows-latest]", text)
+        self.assertIn("python-version: ['3.11', '3.13']", text)
+        self.assertEqual(re.findall(r"(\S+) tests/run\.py", text), ["python", "python"])  # the matrix and reftable
 
 
 if __name__ == "__main__":
