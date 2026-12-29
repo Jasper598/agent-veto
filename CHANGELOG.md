@@ -3,6 +3,14 @@
 The notable changes to agent-veto, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version is a Git tag `vX.Y.Z`.
 
+## [0.3.1] - 2026-12-29
+
+### Fixed
+
+- Two tests failed on macOS. The one that pushes from another clone no longer relies on a setting that Git on
+  macOS does not read when the repository's path has letters outside ASCII, and the one for temporary files no
+  longer uses two names that are one file where upper and lower case are not told apart.
+
 ## [0.3.0] - 2026-12-29
 
 Ready for others to use.
@@ -63,6 +71,7 @@ The locked main branch, and tests in batches.
   owner's word opens it again.
 - The agent skill that the lead AI follows (`skills/agent-veto/SKILL.md`).
 
+[0.3.1]: https://github.com/Jasper598/agent-veto/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Jasper598/agent-veto/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Jasper598/agent-veto/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Jasper598/agent-veto/releases/tag/v0.1.0

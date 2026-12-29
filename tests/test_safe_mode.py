@@ -301,7 +301,7 @@ class Updates(helpers.TestCase):
 
     def test_this_version_asks_the_address_that_releases_are_published_in(self):
         self.assertEqual((vetolib.VERSION, vetolib.RELEASES_URL),
-                         ("0.3.0", "https://github.com/Jasper598/agent-veto.git"))
+                         ("0.3.1", "https://github.com/Jasper598/agent-veto.git"))
         seen = self.folder / "seen"
         # A git that only notes what it was asked: nothing goes online.
         script = 'echo "args: $*" > %s\necho refs/tags/v99.0.0\n' % shlex.quote(str(seen))
@@ -309,7 +309,7 @@ class Updates(helpers.TestCase):
             said = updates.advice()
         self.assertEqual(seen.read_text(), "args: -c credential.helper= ls-remote --tags --refs %s\n"
                          % vetolib.RELEASES_URL)
-        self.assertIn("veto 99.0.0 is out and this is veto 0.3.0", said)
+        self.assertIn("veto 99.0.0 is out and this is veto 0.3.1", said)
         self.assertIn("It is at %s." % vetolib.RELEASES_URL, said)
 
     def test_the_environment_variable_takes_the_place_of_the_published_address(self):
