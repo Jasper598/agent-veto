@@ -29,15 +29,17 @@ FAULT = Path(__file__).with_name("fault.py")
 
 FULL = OSError(errno.ENOSPC, "No space left on device")
 
-# Stand-ins for git. NOTE_ALL writes to the file SEEN what it was run with; NOTE_ASKED also names a release,
-# as git does, with a line that ends in LF alone on Windows too.
+# Stand-ins for git. NOTE_ALL writes to the file SEEN its arguments and the names of the variables that it got,
+# with the values of only those that veto sets for this question: any other may be a secret of whoever runs the
+# tests. NOTE_ASKED also names a release, as git does, with a line that ends in LF alone on Windows too.
 NOTE_ALL = """
 import os, sys
 
+SET_BY_VETO = ("HOME", "XDG_CONFIG_HOME", "GIT_DIR", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM")
 with open(SEEN, "w", encoding="utf-8", errors="replace") as seen:
     seen.write("args: " + " ".join(sys.argv[1:]) + "\\n")
-    for item in os.environ.items():
-        seen.write("%s=%s\\n" % item)
+    for name, value in os.environ.items():
+        seen.write(("%s=%s" % (name, value) if name in SET_BY_VETO else name) + "\\n")
 """
 NOTE_ASKED = """
 import sys
@@ -74,7 +76,7 @@ class Entering(Case):
         project.configure()
         self.assertIsNone(safe_mode.current(project.repo()))
         safe = self.enter(project)
-        stored = json.loads(self.marker(project).read_text())
+        stored = json.loads(self.marker(project).read_text(encoding="utf-8"))
         self.assertEqual(sorted(stored), ["at", "command", "error", "log", "version"])
         self.assertEqual((stored["command"], stored["version"]), ("merge", vetolib.VERSION))
         self.assertEqual(stored["error"], "veto merge stopped on an error that it did not foresee "
@@ -83,7 +85,7 @@ class Entering(Case):
         self.assertTrue(safe.shut)
         log = Path(safe.log)
         self.assertEqual(log.parent, project.root / ".shared_agent/logs")
-        details = log.read_text()
+        details = log.read_text(encoding="utf-8")
         for part in ("Traceback", "raise KeyError(text)", "veto: " + vetolib.VERSION, "git: git version",
                      "python: 3.", "system: ", "command line: "):
             self.assertIn(part, details)
@@ -103,7 +105,7 @@ class Entering(Case):
         self.assertEqual(second[:5], first[:5])
         self.assertEqual(second.again, "veto allow did not get the result it should have: "
                                        "Git reported success, but main is elsewhere.")
-        details = Path(first.log).read_text()
+        details = Path(first.log).read_text(encoding="utf-8")
         self.assertIn("KeyError", details)
         self.assertIn("Unforeseen: Git reported success", details)
         self.assertIn("Just now it happened again", self.message(project, second))
@@ -150,7 +152,7 @@ class Entering(Case):
                 mock.patch.object(safe_mode, "_details", side_effect=details):
             safe = self.enter(project)
         self.assertEqual((safe.shut, len(stored)), (True, 2))
-        self.assertEqual(Path(safe.log).read_text(), "the details\n")
+        self.assertEqual(Path(safe.log).read_text(encoding="utf-8"), "the details\n")
         self.assertIsNone(safe_mode.current(project.repo()).log)
 
     def test_a_file_that_cannot_be_read_counts(self):
@@ -294,7 +296,7 @@ class Updates(helpers.TestCase):
                 mock.patch.dict(os.environ, GIT_ASKPASS="ask", SSH_ASKPASS="ask", GIT_CONFIG_COUNT="0",
                                 GIT_SSH_COMMAND="ssh"):
             self.advice("https://veto.invalid/veto.git")
-        lines = seen.read_text().splitlines()
+        lines = seen.read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0], "args: -c credential.helper= ls-remote --tags --refs "
                                    "https://veto.invalid/veto.git")
         names = {line.split("=")[0] for line in lines[1:]}
@@ -325,7 +327,7 @@ class Updates(helpers.TestCase):
         # A git that only notes what it was asked: nothing goes online.
         with self.fake_git("SEEN = %r\n" % str(seen) + NOTE_ASKED), self.published():
             said = updates.advice()
-        self.assertEqual(seen.read_text(), "args: -c credential.helper= ls-remote --tags --refs %s\n"
+        self.assertEqual(seen.read_text(encoding="utf-8"), "args: -c credential.helper= ls-remote --tags --refs %s\n"
                          % vetolib.RELEASES_URL)
         self.assertIn("veto 99.0.0 is out and this is veto 0.5.0", said)
         self.assertIn("It is at %s." % vetolib.RELEASES_URL, said)
@@ -395,7 +397,7 @@ class Entered(Commands):
         for part in ("veto is in safe mode since", "Tell the owner now", "veto init --yes --said"):
             self.assertIn(part, out)
         self.assertNotIn("Traceback", out)
-        self.assertIn("Traceback", Path(self.safe(project).log).read_text())
+        self.assertIn("Traceback", Path(self.safe(project).log).read_text(encoding="utf-8"))
         self.assertEqual(project.rev(), main)
 
     def test_merge_before_main_moves(self):
@@ -510,7 +512,7 @@ class Entered(Commands):
     def test_broken_files_of_veto_itself_blame_no_change(self):
         skill = self.folder / "broken skill"
         shutil.copytree(helpers.SKILL, skill, ignore=shutil.ignore_patterns("__pycache__"))
-        with open(skill / "scripts/vetolib/merge.py", "a") as file:
+        with open(skill / "scripts/vetolib/merge.py", "a", encoding="utf-8") as file:
             file.write("(\n")
         done = self.scene().veto("merge", "login", skill=skill)
         self.assertEqual(done.returncode, 2, done.stderr)
@@ -566,11 +568,11 @@ class SecondLook(Commands):
             safe_mode.enter(project.repo(), command, fault())
             record.unlink()
             if lost is not None:
-                record.write_text(lost)
+                record.write_text(lost, encoding="utf-8")
             project.unguarded("commit", "--quiet", "--allow-empty", "-m", "slipped in")
             self.refused(project, "the record in", "main is at %s" % project.rev()[:12], "slipped in",
                          "veto uninstall --yes", "veto init --yes")
-            self.assertEqual(record.read_text() if record.exists() else None, lost)
+            self.assertEqual(record.read_text(encoding="utf-8") if record.exists() else None, lost)
 
         # What the message says to do, once the owner has looked.
         self.veto(project, "uninstall", "--yes")
@@ -671,7 +673,8 @@ class SecondLook(Commands):
         self.assertEqual(project.git("status", "--porcelain", "--untracked-files=all"), "")
 
     def test_uninstall_goes_on_when_the_queue_or_the_record_cannot_be_read(self):
-        for spoil in (lambda p: next((p.root / ".git/agent-veto/queue").glob("[!.]*")).write_text("{half"),
+        for spoil in (lambda p: next((p.root / ".git/agent-veto/queue").glob("[!.]*")).write_text("{half",
+                                                                                                  encoding="utf-8"),
                       lambda p: p.write(".git/agent-veto/log.jsonl", "[1]\n")):
             project = self.scene()
             self.veto(project, "init", "--yes")
@@ -791,7 +794,7 @@ class Ending(Commands):
 
         def queue(project):
             project.state().hand_in("login", project.rev("login"))
-            next((project.root / ".git/agent-veto/queue").glob("[!.]*")).write_text("{half")
+            next((project.root / ".git/agent-veto/queue").glob("[!.]*")).write_text("{half", encoding="utf-8")
 
         for spoil, why in (
                 (open_door, "the door is not locked"),

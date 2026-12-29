@@ -44,6 +44,8 @@ FENCE = re.compile(r"^(?:<!-- walkthrough: ([a-z]+)(?: (claude|codex))? -->\n)?`
 WINDOWS_FENCE = re.compile(r"^<!-- windows: ([a-z]+) -->\n```([a-z]*)\n(.*?)^```\n", re.MULTILINE | re.DOTALL)
 WINDOWS_STAGES = ["clone", "copy", "helper", "lock", "keep"]
 POWERSHELL = shutil.which("powershell") if helpers.WINDOWS else None  # Windows PowerShell
+REQUIRED = "VETO_REQUIRE_WINDOWS_WALKTHROUGH"  # "1" in GitHub's Windows runs: the blocks must be pasted there
+PUBLISHED = (vetolib.RELEASES_URL, vetolib.RELEASES_URL.removesuffix(".git"))  # where veto is published
 PLACEHOLDER = re.compile(r"<[^<>\n]*>")  # "<branch>", "<原话>"
 OPTIONAL = re.compile(r"\[[^\[\]]*\]")  # "[<branch>]"
 SEPARATORS = {"&&", "||", ";", "|", "&"}
@@ -60,11 +62,11 @@ from pathlib import Path
 
 name, args = Path(__file__).name, sys.argv[1:]
 prompt = sys.stdin.read()
-with open(Path(__file__).with_name("calls.jsonl"), "a") as log:
+with open(Path(__file__).with_name("calls.jsonl"), "a", encoding="utf-8") as log:
     log.write(json.dumps({"cli": name, "args": args, "prompt": prompt}) + "\n")
 advice = "Advice from the stand-in %s.\n" % name
 if name == "codex":
-    Path(args[args.index("-o") + 1]).write_text(advice)
+    Path(args[args.index("-o") + 1]).write_text(advice, encoding="utf-8")
 else:
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": advice}))
 '''
@@ -90,6 +92,23 @@ def blocks(name):
 def windows_blocks(name):
     """The blocks for native Windows as (stage, language, text), in the order of the file."""
     return WINDOWS_FENCE.findall(read(name))
+
+
+def statements(code):
+    """The statements of a PowerShell block: its lines, the lines of a { } that spans several together."""
+    found, depth = [], 0
+    for line in code.splitlines():
+        if depth:
+            found[-1] += "\n" + line
+        elif line.strip():
+            found.append(line)
+        depth += line.count("{") - line.count("}")
+    return found
+
+
+def ps_quoted(text):
+    """`text` as a string of PowerShell in which nothing has a meaning of its own."""
+    return "'%s'" % str(text).replace("'", "''")
 
 
 def spans(name):
@@ -202,6 +221,20 @@ class Readmes(helpers.TestCase):
                     # Windows PowerShell takes none of these of bash, and Windows often has no python3.
                     self.assertNotRegex(text, r"(?m)&&|<<|\\$|python3", stage)
         self.assertEqual(windows_blocks("README.md"), windows_blocks("README.zh-CN.md"))
+
+    def test_the_blocks_for_windows_clone_veto_from_where_it_is_published(self):
+        for name in READMES:
+            with self.subTest(name):
+                [clone] = [text for stage, _, text in windows_blocks(name) if stage == "clone"]
+                self.assertIn(re.search(r"git clone (\S+)", clone)[1], PUBLISHED)
+
+    def test_the_blocks_for_windows_are_not_skipped_where_they_must_be_pasted(self):
+        for required, failed, skipped in (("", 0, 1), ("1", 1, 0)):
+            with self.subTest(required=required), mock.patch.object(sys.modules[__name__], "POWERSHELL", None), \
+                    mock.patch.dict(os.environ, {REQUIRED: required}):
+                result = unittest.TestResult()
+                WindowsNewbie("test_the_english_blocks_with_claude_only").run(result)
+                self.assertEqual((len(result.failures), len(result.skipped), result.errors), (failed, skipped, []))
 
     def test_every_call_of_veto_is_taken_by_its_parser(self):
         known = subcommands()
@@ -384,7 +417,7 @@ class Newbie(helpers.TestCase):
             (tools / name).symlink_to(shutil.which(name))
         (tools / "python3").symlink_to(sys.executable)
         # A "#!" line cannot name a path with a space, so the stand-in takes the python3 that PATH has.
-        (tools / cli).write_text("#!/usr/bin/env python3\n" + CLI)
+        (tools / cli).write_text("#!/usr/bin/env python3\n" + CLI, encoding="utf-8")
         (tools / cli).chmod(0o755)
         env = {name: value for name, value in os.environ.items() if not name.startswith(NOT_OF_THIS_SESSION)}
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), PATH=str(tools),
@@ -402,7 +435,7 @@ class Newbie(helpers.TestCase):
 
         def asked():
             path = tools / "calls.jsonl"
-            return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+            return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
         found = [block for block in blocks(readme) if block.stage and block.cli in ("", cli)]
         # Uninstalling is written above the tutorial, where nobody has to open anything to read its warning:
@@ -473,11 +506,11 @@ class Newbie(helpers.TestCase):
 
         # Keeping .shared_agent/ ignored, where info/exclude ends without a new line: pasted in the project
         # and in a linked worktree of it, where .git is a file.
-        (demo / "x.log").write_text("")
+        (demo / "x.log").write_text("", encoding="utf-8")
         git("worktree", "add", "--quiet", "--detach", "../other")
         for place in ("demo", "other"):
             with self.subTest(pasted_in=place):
-                (demo / ".git" / "info" / "exclude").write_text("*.log")
+                (demo / ".git" / "info" / "exclude").write_text("*.log", encoding="utf-8")
                 shell.run("cd ../%s\n%s" % (place, text["keep"]))
                 self.assertEqual(git("status", "--porcelain"), "")  # .shared_agent/ and x.log both ignored
 
@@ -488,33 +521,47 @@ class Newbie(helpers.TestCase):
             self.assertIn("Write in %s" % settings.language, call["prompt"])
 
 
-@unittest.skipUnless(POWERSHELL, "the blocks for Windows are pasted into Windows PowerShell")
 class WindowsNewbie(helpers.TestCase):
-    """The blocks for native Windows, pasted into Windows PowerShell by a user with a space and Chinese
-    characters in the name of their home folder."""
+    """The blocks for native Windows, pasted into Windows PowerShell by someone with one company's CLI and a
+    home folder with a space, Chinese characters and [brackets] in its name. Git takes the address that the
+    README clones for a repository here."""
+
+    def setUp(self):
+        if not POWERSHELL:
+            if os.environ.get(REQUIRED) == "1":
+                self.fail("%s is 1, and there is no Windows PowerShell to paste the blocks into" % REQUIRED)
+            self.skipTest("the blocks for Windows are pasted into Windows PowerShell")
+        super().setUp()
 
     def test_the_english_blocks_with_claude_only(self):
-        self.walk("README.md", "claude")
+        self.walk("README.md", "claude", ".claude\\skills", "My budget is $200")
 
     def test_the_chinese_blocks_with_codex_only(self):
-        self.walk("README.zh-CN.md", "codex")
+        self.walk("README.zh-CN.md", "codex", ".agents\\skills", "我的预算是 $200")
 
-    def walk(self, readme, cli):
+    def walk(self, readme, cli, skills, said):
+        """Paste the blocks of `readme` with only `cli` installed, which keeps its skills in `skills`, and let in
+        a change of the owner's with their words `said`."""
         text = {stage: code for stage, _, code in windows_blocks(readme)}
+        for stage in ("copy", "helper"):  # for another tool the README says to write its folder in both
+            self.assertIn("\\.claude\\skills", text[stage])
+            text[stage] = text[stage].replace("\\.claude\\skills", "\\" + skills)
         bash = [block for block in blocks(readme) if block.language == "bash"]
-        # What the README shows for bash that works in PowerShell too: the owner's own change and uninstalling.
+        # What the README shows for bash and says works in PowerShell too: the owner's change and uninstalling.
         allow = next(block.text for block in bash if block.text.startswith("veto allow --said"))
+        allow = allow.replace(re.search(r"--said '([^']*)'", allow)[1], said)  # single quotes keep "$200"
         uninstall = next(block.text for block in bash if block.stage == "uninstall")
 
-        home, tools = self.folder / "my home 我的主页", self.folder / "the programs"
-        project, origin = home / "my demo 项目", self.folder / "origin"
+        home, tools = self.folder / "my home [one] 我的主页", self.folder / "the programs"
+        project, origin = home / "my demo [two] 项目", self.folder / "origin"
         for folder in (project, tools):
             folder.mkdir(parents=True)
         quiet(tools, cli)  # the one CLI there is: veto init only looks for it
 
-        # "git clone" goes nowhere: Git takes the address in the README for a repository in this folder.
-        shutil.copytree(REPO / "skills", origin / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        # "git clone" gets veto from a repository here, but only if it asks for the address veto is published at.
         address = re.search(r"git clone (\S+)", text["clone"])[1]
+        self.assertIn(address, PUBLISHED)
+        shutil.copytree(REPO / "skills", origin / "skills", ignore=shutil.ignore_patterns("__pycache__"))
         (home / ".gitconfig").write_text('[user]\n\tname = Demo Owner\n\temail = owner@example.com\n'
                                          '[url "%s"]\n\tinsteadOf = %s\n' % (origin.as_posix(), address),
                                          encoding="utf-8")
@@ -534,64 +581,147 @@ class WindowsNewbie(helpers.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout.rstrip("\n")
 
-        def paste(code, cwd=project):
-            """Run `code` in Windows PowerShell. Returns what it printed."""
-            script = self.folder / "block.ps1"
+        def paste(code, folder=project, before="", fails=None):
+            """Paste `code` into Windows PowerShell in `folder`, after `before`, and check how each statement of
+            `code` ends: those numbered in `fails` with the exit status given there (None: any but 0), the others
+            well. Returns what it all printed."""
+            steps, record = statements(code), self.folder / "ends.txt"
+            # Started in a folder with [brackets] in its name, Windows PowerShell goes elsewhere: it starts here and
+            # is told where to go. $? stays True after most failures: the errors and the exit statuses tell.
+            lines = ["Set-Location -LiteralPath %s" % ps_quoted(folder), before, "$global:LASTEXITCODE = 0"]
+            for step in steps:
+                lines += ["$errors = $Error.Count", step, "Add-Content -LiteralPath %s -Value "
+                          '"$($Error.Count - $errors) $LASTEXITCODE"' % ps_quoted(record)]
+            record.unlink(missing_ok=True)
             # The BOM has Windows PowerShell read the script as UTF-8, not in the code page of the computer.
-            script.write_text(code, encoding="utf-8-sig")
+            (self.folder / "block.ps1").write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
             done = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                   "-File", str(script)], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, timeout=WAIT)
-            return (done.stdout + done.stderr).decode("utf-8", "replace")
+                                   "-File", str(self.folder / "block.ps1")], cwd=self.folder, env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=WAIT)
+            out = (done.stdout + done.stderr).decode("utf-8", "replace")
+            ends = record.read_text(encoding="utf-8").splitlines() if record.exists() else []
+            self.assertEqual(len(ends), len(steps), out)  # every statement was run
+            for number, (step, end) in enumerate(zip(steps, ends)):
+                errors, status = end.split()
+                if fails and number in fails:
+                    self.assertTrue(status == fails[number] if fails[number] else status != "0",
+                                    "%s ended with %s\n%s" % (step, status, out))
+                else:
+                    self.assertEqual((errors, status), ("0", "0"), "%s\n%s" % (step, out))
+            return out
 
-        def veto_in_powershell(code):
-            return paste(text["helper"] + code)  # the short name veto, defined in the window before
+        def veto(code, fails=None):
+            return paste(code, before=text["helper"], fails=fails)  # with the short name veto, as in the window
 
         git("init", "--quiet", "-b", "main", cwd=origin)
         git("add", "-A", cwd=origin)
         git("commit", "--quiet", "-m", "veto", cwd=origin)
 
-        paste(text["clone"], cwd=home)
-        paste(text["copy"], cwd=home)
-        for skill in (home / "agent-veto" / "skills" / "agent-veto", home / ".claude" / "skills" / "agent-veto"):
-            self.assertTrue((skill / "SKILL.md").is_file(), skill)
-        out = paste(text["helper"], cwd=home)
+        paste(text["clone"], home)
+        out = paste(text["copy"], home)
+        self.assertIn("True", out.split())  # what the README says the block must print
+        installed = home.joinpath(*skills.split("\\"), "agent-veto")
+        self.assertTrue((installed / "scripts" / "veto.py").is_file(), out)
+        self.assertEqual((home / ".claude").exists(), cli == "claude")
+        (home / "agent-veto").rename(self.folder / "the download")  # veto has only the installed copy from here on
+        out = paste(text["helper"], home)
         self.assertIn("Python 3.", out)
         self.assertIn("git version ", out)
 
-        # The user's project: the README takes them to its folder.
-        test = "import unittest\n\n\nclass Demo(unittest.TestCase):\n    def test_demo(self):\n        pass\n"
-        (project / "test_demo.py").write_text(test, encoding="utf-8")
+        # The user's project, with a test and with a file they have staged and are still working on.
+        test_of_add = ("import unittest\n\nfrom calc import add\n\n\nclass AddTest(unittest.TestCase):\n"
+                       "    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n")
+        (project / "tests").mkdir()
+        (project / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        (project / "tests" / "test_calc.py").write_text(test_of_add, encoding="utf-8")
         git("init", "--quiet", "-b", "main")
         git("add", "-A")
         git("commit", "--quiet", "-m", "Start")
         start = git("rev-parse", "main")
+        (project / "draft.txt").write_text("not done yet\n", encoding="utf-8")
+        git("add", "draft.txt")
 
-        out = veto_in_powershell(text["lock"])
+        # Settings that cannot be read: the install fails, and the block tries no commit.
+        (project / ".shared_agent").mkdir()
+        (project / ".shared_agent" / "config.toml").write_text("base = [broken\n", encoding="utf-8")
+        veto(text["lock"], fails=dict.fromkeys(range(len(statements(text["lock"]))), "2"))
+        self.assertEqual(git("rev-parse", "main"), start)
+        self.assertEqual(git("diff", "--cached", "--name-only"), "draft.txt")
+        self.assertFalse((project / ".git" / "hooks" / "reference-transaction").exists())
+        shutil.rmtree(project / ".shared_agent")
+
+        # The commit that the block tries takes nothing of the user's with it, even where nothing refuses it.
+        [attempt] = re.findall(r"git commit [^\n]*", text["lock"])
+        paste(attempt + "\n")
+        self.assertEqual(git("show", "--name-only", "--format=", "HEAD"), "")
+        self.assertEqual(git("status", "--porcelain"), "A  draft.txt")
+        git("reset", "--quiet", "--soft", start)
+
+        [commit] = [number for number, step in enumerate(statements(text["lock"])) if "git commit" in step]
+        out = veto(text["lock"], fails={commit: None})  # only the commit by hand is refused
         self.assertIn("Nothing was changed. Run veto init --yes", out)
         self.assertRegex(out, r"(?m)^agent-veto: no approval for main")
         self.assertIn("door: locked", out)
+        self.assertIn("test commands: none", out)  # as the README says it may
         self.assertEqual(git("rev-parse", "main"), start)
-        self.assertEqual(git("status", "--porcelain"), "")
+        self.assertEqual(git("status", "--porcelain"), "A  draft.txt")  # still only staged
         settings = config.load(Repo(project))
         self.assertEqual({a.agent for a in settings.writers + settings.advisers}, {cli})
+        git("reset", "--quiet", "--", "draft.txt")
+        (project / "draft.txt").unlink()
 
         git("checkout", "--quiet", "-b", "side")
         (project / "side.txt").write_text("side\n", encoding="utf-8")
         git("add", "-A")
         git("commit", "--quiet", "-m", "Side")
         git("checkout", "--quiet", "main")
-        self.assertIn("agent-veto: no approval for main", paste("git merge side\n"))  # a direct merge too
+        self.assertIn("agent-veto: no approval for main", paste("git merge side\n", fails={0: None}))
         self.assertEqual(git("rev-parse", "main"), start)
         git("reset", "--quiet", "--hard")  # Git had written the files of the merge before it was refused
 
-        (project / "test_demo.py").write_text(test + "# mine\n", encoding="utf-8")
-        self.assertIn("Let in on the owner's word", veto_in_powershell(allow))
-        self.assertEqual(State(Repo(project)).entries()[-1]["owner"], shlex.split(allow)[-1])  # word for word
-        self.assertNotEqual(git("rev-parse", "main"), start)
+        # As the README says: give veto the test command, and see it fail on something broken on purpose.
+        example = next(span for span in spans(readme) if span.startswith("test = ["))
+        settings_file = project / ".shared_agent" / "config.toml"
+        written, found = re.subn(r"(?m)^test = .*$", lambda line: example, settings_file.read_text(encoding="utf-8"))
+        self.assertEqual(found, 1)
+        settings_file.write_text(written, encoding="utf-8")
+        add, remove = (next(span for span in spans(readme) if span.startswith(words))
+                       for words in ("git worktree add ", "git worktree remove "))
+        paste(add)
+        scratch = home / "veto-check"  # where the "..\\veto-check" of the README is
+        (scratch / "tests" / "test_calc.py").write_text(test_of_add.replace("3)", "4)"), encoding="utf-8")
+        paste(tomllib.loads(example)["test"][0], scratch, fails={0: "1"})
+        paste(remove)
+        self.assertFalse(scratch.exists())
+
+        (project / ".shared_agent" / "plans").mkdir()
+        (project / ".shared_agent" / "plans" / "v0.1.0.md").write_text("Add subtraction.\n", encoding="utf-8")
+        veto("veto start v0.1.0 --no-look --said 'go'\n")
+        for branch, name, result, check in (("good", "sub", "a - b", "(sub(3, 1), 2)"),
+                                            ("broken", "mul", "a + b", "(mul(2, 3), 6, 'mul adds')")):
+            git("checkout", "--quiet", "-b", branch)
+            (project / (name + ".py")).write_text("def %s(a, b):\n    return %s\n" % (name, result), encoding="utf-8")
+            (project / "tests" / ("test_%s.py" % name)).write_text(
+                "import unittest\n\nfrom %s import %s\n\n\nclass Test(unittest.TestCase):\n"
+                "    def test_it(self):\n        self.assertEqual%s\n" % (name, name, check), encoding="utf-8")
+            git("add", "-A")
+            git("commit", "--quiet", "-m", "Add " + name)
+            git("checkout", "--quiet", "main")
+        self.assertIn("good: in", veto("veto merge good\n"))
+        merged = git("rev-parse", "main")
+        self.assertNotEqual(merged, start)
+        out = veto("veto merge broken\n", fails={0: "1"})
+        self.assertIn("broken: sent back: tests failed", out)
+        self.assertIn("mul adds", out)  # by the test run
+        self.assertEqual(git("rev-parse", "main"), merged)
+
+        (project / "calc.py").write_text("def add(a, b):\n    return a + b  # mine\n", encoding="utf-8")
+        self.assertIn("Let in on the owner's word", veto(allow))
+        self.assertEqual(State(Repo(project)).entries()[-1]["owner"], said)  # word for word, the amount too
+        self.assertNotEqual(git("rev-parse", "main"), merged)
         self.assertEqual(git("status", "--porcelain"), "")
 
-        self.assertIn(".shared_agent stays", veto_in_powershell(uninstall))
+        self.assertIn(".shared_agent stays", veto(uninstall))
         self.assertEqual(git("status", "--porcelain"), "?? .shared_agent/")  # as the README warns
         self.assertEqual(git("config", "--get", "agent-veto.base", ok=False), "")
         self.assertFalse((project / ".git" / "hooks" / "reference-transaction").exists())

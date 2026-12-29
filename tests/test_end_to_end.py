@@ -137,11 +137,11 @@ class Story(Commands, helpers.TestCase):
                                  capture_output=True)
         self.assertEqual(cleared.returncode, 0, cleared.stderr)
         self.assertFalse((project.root / "banner.txt").exists())
-        self.assertEqual((project.root / "settings.txt").read_text(), "colour = blue\n")
+        self.assertEqual((project.root / "settings.txt").read_text(encoding="utf-8"), "colour = blue\n")
         project.work("banner", {"banner.txt": "big sale\n"})  # its writer went on
         self.assertEqual(answers(self.veto(project, "merge", "banner")), {"banner": "in"})
-        self.assertEqual((project.root / "banner.txt").read_text(), "big sale\n")
-        self.assertEqual((project.root / "settings.txt").read_text(), "colour = blue\n")
+        self.assertEqual((project.root / "banner.txt").read_text(encoding="utf-8"), "big sale\n")
+        self.assertEqual((project.root / "settings.txt").read_text(encoding="utf-8"), "colour = blue\n")
 
         # --- uninstall: the owner's files are as before, byte for byte
         self.assertIn("Nothing was changed", self.veto(project, "uninstall"))
@@ -163,7 +163,7 @@ class VersionStory(Commands, look_scene.LookCase):
                           advisers=[{"agent": "codex", "model": "answers", "effort": "high"}])
 
         def runs():
-            return len(tested.read_text().split()) if tested.exists() else 0
+            return len(tested.read_text(encoding="utf-8").split()) if tested.exists() else 0
 
         self.assertIn("door: locked", self.veto(project, "init", "--yes"))
 

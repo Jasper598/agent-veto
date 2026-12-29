@@ -61,7 +61,7 @@ class Conflicts(merge_helpers.ShopCase):
         done = self.merge(project, "x", "y", code=1)
         self.assertEqual(answers(done.stdout), {"x": "sent back: tests failed", "y": "in"})
         self.assertEqual(backs(project), [("x", "tests")])
-        self.assertEqual((project.root / "price.py").read_text(), PRICE % 98)
+        self.assertEqual((project.root / "price.py").read_text(encoding="utf-8"), PRICE % 98)
 
 
 class BeforeAnyTest(merge_helpers.ShopCase):
@@ -174,7 +174,7 @@ class ClockSetBack(merge_helpers.ShopCase):
         """Inside this, the veto commands run on the clock that CLOCK makes of `offsets`."""
         folder = self.folder / "clock"
         folder.mkdir(exist_ok=True)
-        (folder / "sitecustomize.py").write_text(CLOCK)
+        (folder / "sitecustomize.py").write_text(CLOCK, encoding="utf-8")
         return mock.patch.dict(os.environ, PYTHONPATH=str(folder), VETO_CLOCK=offsets)
 
     def test_no_answer_depends_on_the_clock_going_forward(self):

@@ -20,7 +20,7 @@ class Routes(Gate):
         spare = self.project(door=False)
         hook = spare.root / ".git/hooks/reference-transaction"
         hook.parent.mkdir(exist_ok=True)
-        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         hook.chmod(0o755)
         return spare.git("symbolic-ref", "refs/heads/alias", "refs/heads/main", check=False).returncode != 0
 
@@ -122,9 +122,9 @@ class Routes(Gate):
         project = self.new()
         project.write("readme.txt", "base\ndirty\n")
         self.assertUntouched(project, "stash", "--quiet")
-        self.assertEqual((project.root / "readme.txt").read_text(), "base\n")
+        self.assertEqual((project.root / "readme.txt").read_text(encoding="utf-8"), "base\n")
         self.assertUntouched(project, "stash", "pop", "--quiet")
-        self.assertEqual((project.root / "readme.txt").read_text(), "base\ndirty\n")
+        self.assertEqual((project.root / "readme.txt").read_text(encoding="utf-8"), "base\ndirty\n")
 
     def test_notes_tags_and_bisect_on_main_work(self):
         project = self.new()

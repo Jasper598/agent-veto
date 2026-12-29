@@ -65,7 +65,7 @@ class Uninstall(Installing):
         def owner_adds(root):
             project.git("config", "core.abbrev", "12", cwd=root)
             project.git("config", "branch.main.description", "mine", cwd=root)
-            with open(root / ".git/info/exclude", "a") as file:
+            with open(root / ".git/info/exclude", "a", encoding="utf-8") as file:
                 file.write("mine.log\n")
 
         self.init(project)

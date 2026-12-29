@@ -27,7 +27,7 @@ class Ordinary(Gate):
         project.git("gc", "--quiet")
         if not self.reftable(project):
             self.assertFalse((project.root / ".git/refs/heads/main").exists())
-            self.assertIn("refs/heads/main", (project.root / ".git/packed-refs").read_text())
+            self.assertIn("refs/heads/main", (project.root / ".git/packed-refs").read_text(encoding="utf-8"))
         return project
 
     def test_after_packing_an_unapproved_merge_is_stopped(self):
@@ -116,7 +116,7 @@ class DeleteOrForce(Gate):
             loose.parent.mkdir(exist_ok=True)
             loose.write_bytes((project.root / ".git/refs/heads/tmp").read_bytes())
         if not reftable:
-            listed = packed.exists() and "refs/heads/main\n" in packed.read_text()
+            listed = packed.exists() and "refs/heads/main\n" in packed.read_text(encoding="utf-8")
             self.assertEqual((loose.exists(), listed), (how != "packed", how != "loose"))
         project.git("checkout", "--quiet", "A")
         return project

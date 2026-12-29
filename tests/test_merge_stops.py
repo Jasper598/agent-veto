@@ -153,7 +153,7 @@ class TheOwnersWork(merge_helpers.ShopCase):
         done = self.merge(project, "x", code=2)
         if named:
             self.assertIn(path, done.stderr)
-        self.assertEqual((project.root / path).read_text(), mine)
+        self.assertEqual((project.root / path).read_text(encoding="utf-8"), mine)
         self.assertEqual((project.rev(), waiting(project), backs(project)), (before, ["x"], []))
         self.assert_clean(project)
 
@@ -187,8 +187,8 @@ class TheOwnersWork(merge_helpers.ShopCase):
         project.write("other.txt", "MINE\n")
         os.utime(project.root / "touched.txt", (1000000, 1000000))  # touched, not changed
         self.merge(project, "x")
-        self.assertEqual((project.root / "other.txt").read_text(), "MINE\n")
-        self.assertEqual((project.root / "touched.txt").read_text(), "new\n")
+        self.assertEqual((project.root / "other.txt").read_text(encoding="utf-8"), "MINE\n")
+        self.assertEqual((project.root / "touched.txt").read_text(encoding="utf-8"), "new\n")
 
     def refused_merge(self, project):
         """Somebody merges "banner" into main by hand: the door refuses, the files are there."""

@@ -229,7 +229,7 @@ if ($LASTEXITCODE -eq 0 -and (git branch --show-current) -eq (git config agent-v
 veto status
 ```
 
-看一下打印出来的 `test commands:` 那一行。veto 认得出 npm、pnpm、Yarn、Bun 项目、pytest、Cargo、Go 和 `make test` 的测试。那里写着 `none` 或漏了你的测试时，改 `.shared_agent\config.toml` 里的 `test` 那一行，例如改成 `test = ["python -m unittest discover -s tests"]`；没有测试命令，改动不经测试就进门。再确认它真的在测：建一个临时工作树（`git worktree add --detach ..\veto-check`），在里面故意改坏一处，运行这条命令，看它报错，然后删掉工作树（`git worktree remove --force ..\veto-check`）。
+看一下打印出来的 `test commands:` 那一行。veto 认得出 npm、pnpm、Yarn、Bun 项目、pytest、Cargo、Go 和 `make test` 的测试。那里写着 `none` 或漏了你的测试时，改 `.shared_agent\config.toml` 里的 `test` 那一行，例如改成 `test = ["python -m unittest discover -s tests"]`；没有测试命令，改动不经测试就进门。项目里的脚本要写成 `.\gradlew` 而不是 `gradlew`：veto 运行测试时，Windows 不在当前文件夹里找程序。再确认它真的在测：建一个临时工作树（`git worktree add --detach ..\veto-check`），在里面故意改坏一处，运行这条命令，看它报错，然后删掉工作树（`git worktree remove --force ..\veto-check`）。
 
 打开看板：在项目文件夹里运行 `veto panel`；没设短名字时，在下载的本仓库里运行 `python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel`。`Ctrl+C` 关闭。
 

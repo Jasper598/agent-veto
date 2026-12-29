@@ -306,12 +306,13 @@ if ($LASTEXITCODE -eq 0 -and (git branch --show-current) -eq (git config agent-v
 veto status
 ```
 
-Look at the `test commands:` line that was printed. veto finds the tests of npm, pnpm, Yarn and Bun
-projects, pytest, Cargo, Go and `make test`. If it says `none` or misses yours, change the `test` line in
-`.shared_agent\config.toml`, for example to `test = ["python -m unittest discover -s tests"]`; without a
-test command, changes go in untested. Then make sure it really tests: make a throwaway worktree
-(`git worktree add --detach ..\veto-check`), break something there on purpose, run the command in it and
-watch it fail, then remove it (`git worktree remove --force ..\veto-check`).
+Look at the `test commands:` line that was printed. veto finds the tests of npm, pnpm, Yarn and Bun projects,
+pytest, Cargo, Go and `make test`. If it says `none` or misses yours, change the `test` line in
+`.shared_agent\config.toml`, for example to `test = ["python -m unittest discover -s tests"]`; without a test
+command, changes go in untested. Write a script of your project as `.\gradlew`, not `gradlew`: when veto runs
+the tests, Windows looks for no program in the current folder. Then make sure it really tests: make a throwaway
+worktree (`git worktree add --detach ..\veto-check`), break something there on purpose, run the command in it
+and watch it fail, then remove it (`git worktree remove --force ..\veto-check`).
 
 For the dashboard, run `veto panel` in your project's folder, or, without the short name,
 `python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel` from a clone of this

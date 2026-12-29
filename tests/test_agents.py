@@ -193,7 +193,7 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
-what = json.loads((here / "catalog.json").read_text())
+what = json.loads((here / "catalog.json").read_text(encoding="utf-8"))
 if what["hangs"]:
     time.sleep(60)
 for command, result in what["replies"]:
@@ -229,7 +229,7 @@ class Catalog(helpers.TestCase):
             [["repo", "list"], {"repos": [{"id": "repo-1", "path": str(project.root)}]}],
             [["agent", "installed"], {"agents": [{"id": "claude", "name": "Claude"},
                                                  {"id": "opencode2", "name": "OpenCode 2"}]}],
-            [["agent", "models"], [claude]]]}))
+            [["agent", "models"], [claude]]]}), encoding="utf-8")
 
     def test_what_orca_and_the_tools_say_is_put_together(self):
         project = self.project()
@@ -276,7 +276,7 @@ from pathlib import Path
 sys.stdin.reconfigure(encoding="utf-8")  # as veto writes it, on Windows too
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
-with open(here / "opencode.jsonl", "a") as log:
+with open(here / "opencode.jsonl", "a", encoding="utf-8") as log:
     log.write(json.dumps({"argv": args, "stdin": sys.stdin.read()}) + "\n")
 model = args[args.index("-m") + 1]
 if "fails" in model:
@@ -291,18 +291,21 @@ from pathlib import Path
 
 sys.stdin.reconfigure(encoding="utf-8")  # as veto writes it, on Windows too
 here = Path(__file__).resolve().parent
-with open(here / "command.jsonl", "a") as log:
-    log.write(json.dumps({"stdin": sys.stdin.read(), "env": dict(os.environ), "cwd": os.getcwd(),
+told = ("VETO_MODEL", "VETO_EFFORT", "VETO_REPO_DIR", "VETO_OUTPUT_FILE", "VETO_TEST_OTHER")
+with open(here / "command.jsonl", "a", encoding="utf-8") as log:
+    # Of the environment only the names are noted, and what the test set or veto told it: others may be secrets.
+    log.write(json.dumps({"stdin": sys.stdin.read(), "names": sorted(os.environ),
+                          "env": {name: os.environ.get(name) for name in told}, "cwd": os.getcwd(),
                           "prompt": Path(os.environ["VETO_PROMPT_FILE"]).read_text(encoding="utf-8"),
                           "files": os.listdir(".")}) + "\n")
 how = os.environ["VETO_MODEL"]
 if how == "writes":
-    Path(os.environ["VETO_OUTPUT_FILE"]).write_text("Written into the file.\n")
+    Path(os.environ["VETO_OUTPUT_FILE"]).write_text("Written into the file.\n", encoding="utf-8")
     print("and something said on the side")
 elif how == "prints":
     print("Printed.")
 elif how == "fails":
-    Path(os.environ["VETO_OUTPUT_FILE"]).write_text("half")
+    Path(os.environ["VETO_OUTPUT_FILE"]).write_text("half", encoding="utf-8")
     sys.exit(3)
 '''
 
@@ -313,8 +316,8 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
-orca = json.loads((here / "orca.json").read_text())
-with open(here / "orca-calls.jsonl", "a") as log:
+orca = json.loads((here / "orca.json").read_text(encoding="utf-8"))
+with open(here / "orca-calls.jsonl", "a", encoding="utf-8") as log:
     log.write(json.dumps({"argv": args}) + "\n")
 if args[:2] == ["repo", "list"]:
     print(json.dumps({"ok": True, "result": {"repos": orca["repos"]}}))
@@ -502,8 +505,8 @@ class Asking(LookCase):
                 self.assertEqual((env["VETO_MODEL"], env["VETO_EFFORT"], env["VETO_REPO_DIR"]),
                                  (how, "low", call["cwd"]))
                 self.assertEqual(env["VETO_OUTPUT_FILE"], str(self.looks_folder(project) / "plan-1.md.part"))
-                self.assertEqual((SECRET in env, "ORCA_CLI_COMMAND" in env, env["VETO_TEST_OTHER"]),
-                                 (False, False, "kept"))
+                self.assertEqual((SECRET in call["names"], "ORCA_CLI_COMMAND" in call["names"],
+                                  env["VETO_TEST_OTHER"]), (False, False, "kept"))
                 self.assertIn("readme.txt", call["files"])  # in a checkout
                 if answer:
                     self.assertEqual(self.answer(project), answer)

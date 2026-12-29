@@ -134,7 +134,7 @@ def alive(pid):
     except ProcessLookupError:
         return False
     try:  # one that has ended and that nobody has taken note of yet does not run
-        return Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        return Path("/proc/%d/stat" % pid).read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] != "Z"
     except OSError:
         return True
 
@@ -154,7 +154,7 @@ class Case(helpers.TestCase):
             wrapper.write_text('@"%s" "%%~dp0%s.py" %%*\n' % (sys.executable, name), encoding="oem")
         else:
             wrapper = folder / name
-            wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, script))
+            wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, script), encoding="utf-8")
             wrapper.chmod(0o755)
         return wrapper
 
@@ -333,7 +333,7 @@ class Programs(Case):
             started = time.monotonic()
             self.assertIsNone(updates._releases("https://example.invalid/veto.git"))
         self.assertLess(time.monotonic() - started, 30)
-        sleeper = int((fakes / "sleeper").read_text())
+        sleeper = int((fakes / "sleeper").read_text(encoding="utf-8"))
         deadline = time.monotonic() + 30
         while alive(sleeper) and time.monotonic() < deadline:
             time.sleep(0.1)
@@ -447,10 +447,11 @@ class Output(Case):
             stop(waiting)
         running = merge()  # then while the tests run, which are stopped and cleared away
         deadline = time.monotonic() + WAIT
-        while not (testing.exists() and testing.read_text().endswith("\n")) and time.monotonic() < deadline:
+        while (not (testing.exists() and testing.read_text(encoding="utf-8").endswith("\n"))
+               and time.monotonic() < deadline):
             time.sleep(0.05)
         stop(running)
-        self.assertFalse(alive(int(testing.read_text())))
+        self.assertFalse(alive(int(testing.read_text(encoding="utf-8"))))
         self.assertEqual((project.git("worktree", "list"), project.state().checkout_paths()), (worktrees, []))
 
 
@@ -576,7 +577,7 @@ class Veto(Case):
         self.assertEqual(status._log_tail(repo, str(link / "b.log")), [])
 
     def test_the_command_that_runs_pytest_runs_a_real_python(self):
-        (self.folder / "pytest.ini").write_text("")
+        (self.folder / "pytest.ini").write_text("", encoding="utf-8")
         setup, [command] = install._detect_tests(self.folder)
         self.assertTrue(command.endswith(" -m pytest -q"), command)
         if not WINDOWS:
@@ -737,7 +738,7 @@ class CaseOfLetters(Case):
         project.git("symbolic-ref", "HEAD", "refs/heads/Main")  # as after "git checkout Main" there
         self.done(project.veto("merge", "login"))
         self.assertEqual(project.git("symbolic-ref", "HEAD"), "refs/heads/main")
-        self.assertEqual((project.root / "login.py").read_text(), "L = 1\n")
+        self.assertEqual((project.root / "login.py").read_text(encoding="utf-8"), "L = 1\n")
 
     def test_work_is_handed_in_by_the_exact_name_of_its_branch_with_nothing_left_out(self):
         project = self.project()
@@ -747,7 +748,7 @@ class CaseOfLetters(Case):
         project.git("config", "core.ignorecase", "true")
         self.assertIn("no such branch", self.done(project.veto("merge", "Login"), code=1))
         worktree = project.worktree("login")
-        (worktree / "login.py").write_text("L = 2\n")
+        (worktree / "login.py").write_text("L = 2\n", encoding="utf-8")
         project.git("symbolic-ref", "HEAD", "refs/heads/Login", cwd=worktree)
         self.assertIn("uncommitted files", self.done(project.veto("merge", "login"), code=1))
 
@@ -776,7 +777,7 @@ class CaseOfLetters(Case):
 
         def let_go_and_let_another_write():
             let_go()
-            (state.dir / "installed.json").write_text("{}")
+            (state.dir / "installed.json").write_text("{}", encoding="utf-8")
 
         with state.lock(), mock.patch.object(state, "_let_go", let_go_and_let_another_write):
             state.remove()
@@ -807,7 +808,7 @@ class KeysElsewhere(Case):
         project.work("login", {"login.py": "L = 1\n"})
         with self.environment(**{KEY: "placeholder"}):
             self.done(project.veto("merge", "login"))
-        self.assertEqual((project.root / ".git/seen").read_text().strip(), "0")
+        self.assertEqual((project.root / ".git/seen").read_text(encoding="utf-8").strip(), "0")
 
     def test_orca_does_not_see_it(self):
         project = self.project_with_a_key({"agent": "claude", "model": "m"})
@@ -837,14 +838,14 @@ class Containment(Case):
         self.tool(folder, "slow", HANGS)
         with self.environment(path=folder), self.assertRaises(subprocess.TimeoutExpired):
             proc.captured(["slow"], cwd=self.folder, timeout=5)
-        self.assertStops(int((folder / "sleeper").read_text()))
+        self.assertStops(int((folder / "sleeper").read_text(encoding="utf-8")))
 
     def test_the_update_check_reads_crlf_and_leaves_nothing_running(self):
         fakes = self.folder / "lists"
         self.tool(fakes, "git", LEAVES_A_HELPER)
         with self.environment(path=fakes):
             self.assertEqual(updates._releases("https://example.invalid/veto.git"), [(9, 8, 7)])
-        self.assertStops(int((fakes / "helper").read_text()))
+        self.assertStops(int((fakes / "helper").read_text(encoding="utf-8")))
 
     @unittest.skipUnless(WINDOWS, "job objects are Windows's")
     def test_what_runs_a_test_cannot_start_a_program_outside_its_job(self):
@@ -926,7 +927,7 @@ class Finding(Case):
         root, stand_ins = self.folder / "project", self.folder / "stand-ins"
         root.mkdir()
         stand_ins.mkdir()
-        (root / "pytest.ini").write_text("")
+        (root / "pytest.ini").write_text("", encoding="utf-8")
         for name in ("python", "python3", "py"):
             quiet(stand_ins, name)  # ends well and says nothing
         trouble = []

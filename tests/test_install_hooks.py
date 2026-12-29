@@ -25,7 +25,7 @@ class Hooks(Installing):
         ran = project.root / ".git/earlier-ran"
         ran.unlink(missing_ok=True)
         project.git("branch", "other")
-        self.assertIn("prepared", ran.read_text())
+        self.assertIn("prepared", ran.read_text(encoding="utf-8"))
         self.init(project)
         self.uninstall(project)
         self.assertEqual(self.owned(project), before)
@@ -79,7 +79,7 @@ class Hooks(Installing):
         script_at = project.root / ".husky/_/reference-transaction"
         script_at.parent.mkdir(parents=True)
         script(script_at, "exit 0\n")
-        (project.root / ".husky/_/.gitignore").write_text("*\n")
+        (project.root / ".husky/_/.gitignore").write_text("*\n", encoding="utf-8")
         project.git("config", "core.hooksPath", ".husky/_")
         return project, linked
 

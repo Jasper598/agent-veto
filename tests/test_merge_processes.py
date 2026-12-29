@@ -111,7 +111,7 @@ class OneAfterAnother(merge_helpers.ShopCase):
         self.gate.open()
         self.assertEqual(answers(self.end(first)[0]), {"x": "in"})
         self.assertEqual(answers(self.end(second)[0]), {"x": "in"})
-        self.assertIn("SECOND", (project.root / "x.py").read_text())
+        self.assertIn("SECOND", (project.root / "x.py").read_text(encoding="utf-8"))
         self.assertEqual(self.runs(), 2)
 
     def test_the_old_draft_is_good_and_the_new_one_bad(self):

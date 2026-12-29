@@ -24,7 +24,7 @@ class Batches(merge_helpers.ShopCase):
         self.assertEqual(done.stdout.count("Testing "), 1)
         self.assertIn("Testing a, b, c, d ...", done.stdout)
         self.assertEqual(self.runs(), 1)
-        self.assertEqual(self.tested.read_text().split(), [project.rev()], "main is what was tested")
+        self.assertEqual(self.tested.read_text(encoding="utf-8").split(), [project.rev()], "main is what was tested")
         self.assertEqual(project.git("log", "--first-parent", "--format=%s", "-4").split("\n"),
                          ["Add %s (%s)" % (name, name) for name in reversed(names)])
         entry = project.state().entries()[-1]
@@ -86,7 +86,7 @@ class Batches(merge_helpers.ShopCase):
         self.merge(project, "a")
         project.work("a", {"a.py": "VALUE = 1\nMORE = 2\n"})
         self.assertEqual(answers(self.merge(project, "a").stdout), {"a": "in"})
-        self.assertIn("MORE", (project.root / "a.py").read_text())
+        self.assertIn("MORE", (project.root / "a.py").read_text(encoding="utf-8"))
 
     def test_without_names_everything_that_waits(self):
         project = self.shop()
@@ -139,7 +139,7 @@ class Batches(merge_helpers.ShopCase):
 
     def test_half_a_line_from_a_power_cut(self):
         project = self.shop()
-        with open(project.root / ".git" / "agent-veto" / "log.jsonl", "a") as file:
+        with open(project.root / ".git" / "agent-veto" / "log.jsonl", "a", encoding="utf-8") as file:
             file.write('{"kind": "in", "ma')
         project.work("a", good("a"))
         project.work("b", good("b"))
@@ -205,7 +205,7 @@ class Testing(merge_helpers.ShopCase):
                                   helpers.missing("bad"), step % "last"])
         project.work("bad", {"bad": ""})
         self.merge(project, "bad", code=1)
-        self.assertEqual((self.folder / "order").read_text().split(),
+        self.assertEqual((self.folder / "order").read_text(encoding="utf-8").split(),
                          ["setup", "first",  # the batch: stops at the command that failed
                           "setup", "first", "last"])  # main itself
 

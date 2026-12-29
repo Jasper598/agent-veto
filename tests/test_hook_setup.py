@@ -39,7 +39,7 @@ class Setup(Gate):
         project = self.new()
         seen = self.folder / "seen"
         previous = self.hook.with_name("reference-transaction.before-veto")
-        previous.write_text('#!/bin/sh\necho "$1 $(wc -l)" >> "%s"\n' % seen)
+        previous.write_text('#!/bin/sh\necho "$1 $(wc -l)" >> "%s"\n' % seen, encoding="utf-8")
         previous.chmod(0o755)
         self.approve(project, "A")
         return project, seen
@@ -52,7 +52,7 @@ class Setup(Gate):
     def test_the_earlier_hook_receives_the_input(self):
         project, seen = self.earlier_hook()
         project.git("merge", "--quiet", "A")
-        self.assertIn(["prepared", "1"], [line.split() for line in seen.read_text().splitlines()])
+        self.assertIn(["prepared", "1"], [line.split() for line in seen.read_text(encoding="utf-8").splitlines()])
 
     def test_a_base_called_master_in_a_path_with_spaces_and_chinese_is_locked(self):
         project = self.new("master")
