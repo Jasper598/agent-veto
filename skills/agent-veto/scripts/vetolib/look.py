@@ -19,7 +19,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 import sys
@@ -33,8 +32,8 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from vetolib import agents, config, safe_mode, versions
-from vetolib.merge import kill_group, stop_if, stoppable
+from vetolib import agents, config, osutil, proc, safe_mode, versions
+from vetolib.merge import stop_if, stoppable
 from vetolib.repo import IN_TEMPORARY, Attention
 from vetolib.state import State
 
@@ -48,6 +47,7 @@ DIFF_LIMIT = 120_000  # bytes of git diff that an adviser asked over an API gets
 ANSWER_TO = "Write your whole answer to the file %s.part, then rename it to %s, and finish with one line."
 _ANSWER_TO = re.compile(re.escape(ANSWER_TO).replace("%s", ".*"))
 _BLANK = re.compile(r"\{([a-z_]+)\}")
+_NOT_IN_FILE_NAMES = '<>:"/\\|?*'  # what Windows takes in no file name
 _ASKED_PLAN = re.compile(r"^<<<PLAN ([0-9a-f]+)\n(.*?)\nPLAN \1>>>$", re.MULTILINE | re.DOTALL)
 # What belongs to the session that runs veto. Logins and settings stay: HOME, PATH, ANTHROPIC_*, XDG_*,
 # CLAUDE_CONFIG_DIR, and the CLAUDE_CODE_ variables of a token, a provider or a certificate.
@@ -344,8 +344,10 @@ def _features(texts):
     found, files = [], {}  # files: what a file name is made of -> the feature
     for text in texts:
         name, equals, listed = text.partition("=")
-        if "/" in name or any(unicodedata.category(c) in ("Cc", "Cs") for c in name):
-            raise Attention('the name of a feature cannot hold "/" or control characters: %r' % name)
+        if (any(c in _NOT_IN_FILE_NAMES or unicodedata.category(c) in ("Cc", "Cs") for c in name)
+                or name.rstrip().endswith(".")):
+            raise Attention('the name of a feature is part of a file name, so it cannot hold "/" or control '
+                            'characters, any of < > : " \\ | ? *, or end with a dot: %r' % name)
         name = name.strip()
         branches = list(dict.fromkeys(filter(None, (branch.strip() for branch in listed.split(",")))))
         if not (equals and name and branches):
@@ -654,7 +656,7 @@ def _folder(workspace):
 
 
 def _remove_command(workspace):
-    return "orca worktree rm --worktree %s --delete-branch" % shlex.quote("path:" + workspace)
+    return "orca worktree rm --worktree %s --delete-branch" % osutil.quote("path:" + workspace)
 
 
 # --- from here
@@ -680,7 +682,10 @@ def _temporary(repo, needed, commit):
             repo.git(*IN_TEMPORARY, "checkout", "--quiet", "--detach", commit, cwd=clone)
         yield folder
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        osutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            sys.stderr.write("veto: the copy that was looked at could not be removed, as something still has a "
+                             "file of it open. Delete it: %s\n" % folder)
 
 
 def _ask_here(repo, folder, settings, look, jobs, told):
@@ -737,21 +742,28 @@ def _start(repo, folder, number, settings, look, part, question, env):
     answer = repo.root / part["answer_file"]
     draft = answer.with_name(answer.name + ".part")
     task = repo.root / part["task_file"]
+    env = osutil.without(env, config.key_variables(settings))  # the keys of the advisers asked by API are not for it
+    shell = False
     if adviser.mode == "command":
-        keys = config.key_variables(settings)  # the keys of the other advisers are not for it
         task = folder / ("%d.prompt" % number)
         shutil.copyfile(repo.root / part["task_file"], task)
-        env = {name: value for name, value in env.items() if name not in keys}
         env.update(VETO_PROMPT_FILE=str(task), VETO_OUTPUT_FILE=str(draft), VETO_MODEL=adviser.model,
                    VETO_EFFORT=adviser.effort, VETO_REPO_DIR=str(clone))
         command, kind, name = ["sh", "-c", adviser.command], "command", "the command"
+        if osutil.WINDOWS:  # cmd.exe, which must not take a file of the project for the owner's command
+            shell = True
+            env = {**osutil.without(env, [proc.HERE_LAST]), proc.HERE_LAST: "1"}
+            try:
+                command = proc.shell_command(adviser.command)
+            except ValueError as error:
+                raise Attention("the command cannot be run: %s" % error) from None
     else:
         command, kind, name = _command(part, draft, clone), part["agent"], part["agent"]
     out, err = folder / ("%d.out" % number), folder / ("%d.err" % number)
     try:
         with open(task, "rb") as stdin, open(out, "wb") as o, open(err, "wb") as e:
-            process = subprocess.Popen(command, cwd=clone, env=env, stdin=stdin, stdout=o, stderr=e,
-                                       start_new_session=True)
+            process = proc.popen(command if shell else proc.command_line(command, env), shell=shell, cwd=clone,
+                                 env=env, stdin=stdin, stdout=o, stderr=e)
     except OSError as error:
         raise Attention("%s cannot be run: %s" % (name, error)) from None
     return _Tool(process, kind, out, err, draft)
@@ -787,7 +799,7 @@ class _Tool:
         return self.process.poll() is not None
 
     def stop(self):
-        kill_group(self.process)
+        proc.kill_group(self.process)
         if self.kind not in ("claude", "codex"):  # nothing of an answer that was not kept stays
             with contextlib.suppress(OSError):
                 self.draft.unlink(missing_ok=True)
@@ -908,7 +920,7 @@ def _keep_answer(repo, part, job):
     try:
         why = job.keep(draft)
         if why is None:
-            os.replace(draft, answer)
+            osutil.replace(draft, answer)
     except Exception as error:  # nothing that goes wrong with one adviser leads into safe mode
         why = "its answer cannot be kept: %s" % error
     return why

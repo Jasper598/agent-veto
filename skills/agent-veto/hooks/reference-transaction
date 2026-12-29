@@ -9,12 +9,16 @@ BASE=$(git config --get agent-veto.base) || exit 0 # this repository does not us
 export GIT_NO_REPLACE_OBJECTS=1 # judge the real content, not a git-replace stand-in
 common=$(git rev-parse --git-common-dir) || exit 1
 deny() { echo "agent-veto: $1" >&2; exit 1; }
-lower() { printf '%s\n' "$1" | tr 'A-Z' 'a-z'; }
+plain() { printf '%s\n' "$1" | tr -d '\r'; } # some Windows programs end their lines with CR LF
+lower() { plain "$1" | tr 'A-Z' 'a-z'; }
+BASE=$(plain "$BASE")
+common=$(plain "$common")
 base=$(lower "refs/heads/$BASE") # MAIN and main are the same file on macOS and Windows
 while read -r old new ref; do
   [ "$ref" = "$base" ] || continue
   ref=refs/heads/$BASE
   cur=$(git rev-parse -q --verify "$ref") || continue
+  cur=$(plain "$cur")
   [ "$cur" = "$new" ] && continue
   case $new in
     *[!0]*) ;;
@@ -25,7 +29,7 @@ while read -r old new ref; do
   git merge-base --is-ancestor "$cur" "$new" || deny "refusing to rewrite the history of $BASE"
   [ ! -e "$common/agent-veto/safe-mode.json" ] ||
     deny "safe mode: nothing goes into $BASE (from $cur to $new) until the owner says so. Run: veto status"
-  remote=$(git config --get agent-veto.trustRemote)
+  remote=$(plain "$(git config --get agent-veto.trustRemote)")
   case $remote in
     refs/remotes/?*) git merge-base --is-ancestor "$new" "$remote" 2>/dev/null && continue ;;
   esac

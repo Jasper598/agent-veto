@@ -1,7 +1,6 @@
 """The files under <common Git dir>/agent-veto/ (handbook 4.7)."""
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -13,7 +12,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from vetolib.repo import IN_TEMPORARY
+from vetolib import osutil
+from vetolib.repo import IN_TEMPORARY, Attention
 
 SWEPT_COMMANDS = ("merge", "allow")
 TEMPORARY = ".veto-tmp-"  # how the name of a file begins that is still being written
@@ -52,14 +52,16 @@ def replace_file(path, data, mode=None):
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.parent / (TEMPORARY + secrets.token_hex(8))
-    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
     with os.fdopen(handle, "wb") as file:
-        if mode is not None:
+        if mode is not None and not osutil.WINDOWS:  # Windows has no such permissions
             os.fchmod(file.fileno(), mode)
         file.write(data)
         file.flush()
         os.fsync(file.fileno())
-    os.replace(temporary, path)
+    osutil.replace(temporary, path)
+    if osutil.WINDOWS:  # a folder cannot be opened to be synced there
+        return
     directory = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(directory)
@@ -76,7 +78,7 @@ def remove_temporary_files(folders):
     for folder in folders:
         for path in folder.glob(TEMPORARY + "*"):
             if _TEMPORARY_NAME.fullmatch(path.name):
-                path.unlink(missing_ok=True)
+                osutil.unlink(path, missing_ok=True)
 
 
 def _write_json(path, data):
@@ -86,7 +88,7 @@ def _write_json(path, data):
 def _read_json(path):
     """The content of `path`, or None if there is no such file."""
     try:
-        return json.loads(path.read_bytes())
+        return json.loads(osutil.read_bytes(path))
     except FileNotFoundError:
         return None
 
@@ -100,15 +102,16 @@ class State:
         self._log = self.dir / "log.jsonl"
         self._queue = self.dir / "queue"
         self._checkouts = self.dir / "checkouts"
+        self._held = None  # the lock file, open, while lock() holds it
 
     # --- times
 
     @contextlib.contextmanager
     def _log_lock(self):
-        """log.jsonl, open and locked. Whoever writes a time, to the record or the queue, holds this."""
+        """log.jsonl, open. Whoever writes a time, to the record or the queue, holds this lock on it."""
         self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self._log, "a+b") as file:
-            fcntl.flock(file, fcntl.LOCK_EX)  # for this file only; released on closing
+        # A file of its own is locked, never the record: Windows would keep others from reading it.
+        with _locked(self.dir / "log.lock"), open(self._log, "a+b") as file:
             yield file
 
     def _next_time(self):
@@ -186,8 +189,7 @@ class State:
     @contextlib.contextmanager
     def _queue_lock(self):
         self._queue.mkdir(parents=True, exist_ok=True)
-        with open(self._queue / ".lock", "a") as file:
-            fcntl.flock(file, fcntl.LOCK_EX)
+        with _locked(self._queue / ".lock"):
             yield
 
     def _queued(self):
@@ -212,7 +214,15 @@ class State:
             entry = _read_json(path)
             if entry is None:
                 entry = {"branch": branch, "commit": commit, "at": self._next_time()}
-                _write_json(path, entry)
+                try:
+                    _write_json(path, entry)
+                except OSError as error:
+                    if not (osutil.WINDOWS and len(str(path)) >= 259):
+                        raise
+                    raise Attention(
+                        "the branch could not be queued: %s is longer than Windows allows unless long paths are "
+                        "turned on (%s). Move the repository to a shorter path, or turn long paths on in Windows and "
+                        "run git config --global core.longpaths true." % (path, error)) from None
         return entry
 
     def waiting(self):
@@ -260,7 +270,7 @@ class State:
                     if other["branch"] == entry["branch"]
                     and (other["commit"] == entry["commit"] or other["at"] <= entry["at"])]
             for _, _, path in sorted(gone):
-                path.unlink()
+                osutil.unlink(path)
 
     # --- temporary checkouts: written down before they exist, so that only ours are ever removed
 
@@ -282,7 +292,7 @@ class State:
             self.repo.git(*IN_TEMPORARY, "worktree", "add", "--quiet", "--detach", str(path), commit)
             # Git 2.36 and newer hand the owner's sparse patterns on to a new worktree. This removes
             # the copy of the new one, so that Git commands run by the tests keep all files too.
-            (self.repo.common / "worktrees" / path.name / "info" / "sparse-checkout").unlink(missing_ok=True)
+            osutil.unlink(self.repo.common / "worktrees" / path.name / "info" / "sparse-checkout", missing_ok=True)
             yield path
         finally:
             self._remove_checkout(note)
@@ -303,11 +313,11 @@ class State:
             return
         path = Path(content["path"])
         self.repo.git(*IN_TEMPORARY, "worktree", "remove", "--force", "--force", str(path), ok=False)
-        shutil.rmtree(path, ignore_errors=True)
+        osutil.rmtree(path, ignore_errors=True)
         # Never `git worktree prune`: it also forgets the owner's worktrees on a detached disk.
-        shutil.rmtree(self.repo.common / "worktrees" / path.name, ignore_errors=True)
+        osutil.rmtree(self.repo.common / "worktrees" / path.name, ignore_errors=True)
         if not path.exists():
-            note.unlink()
+            osutil.unlink(note)
 
     def sweep(self):
         """Remove the checkouts that merge or allow left behind. Call only while holding lock()."""
@@ -325,13 +335,52 @@ class State:
         """
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / "lock", "a") as file:
-            try:
-                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            if not osutil.lock(file, wait=False):
                 if not wait:
                     yield False
                     return
                 print("veto: waiting for another veto command to finish", file=sys.stderr, flush=True)
-                fcntl.flock(file, fcntl.LOCK_EX)
-            self.sweep()
-            yield True
+                osutil.lock(file)
+            self._held = file
+            try:
+                self.sweep()
+                yield True
+            finally:
+                self._let_go()
+
+    def _let_go(self):
+        """Release the lock that lock() holds, if remove() has not done so."""
+        file, self._held = self._held, None
+        if file is not None:
+            osutil.unlock(file)
+            file.close()
+
+    def remove(self):
+        """Delete veto's folder, the last step of uninstalling. Call only while holding lock().
+
+        Raises:
+            Attention: on Windows, another program kept a file of it open.
+        """
+        if not osutil.WINDOWS:
+            shutil.rmtree(self.dir)
+            return
+        try:  # Windows cannot delete a file that is open: all but the lock goes first, then the lock is let go
+            for path in self.dir.iterdir():
+                if path.name != "lock":
+                    (osutil.rmtree if path.is_dir() else osutil.unlink)(path)
+            self._let_go()
+            osutil.rmtree(self.dir)
+        except OSError as error:
+            raise Attention("%s could not be deleted, because another program has a file of it open: %s. Close "
+                            "it, then run veto uninstall --yes again." % (self.dir, error)) from None
+
+
+@contextlib.contextmanager
+def _locked(path):
+    """Hold the lock on the file `path`, which holds nothing else."""
+    with open(path, "a") as file:
+        osutil.lock(file)
+        try:
+            yield
+        finally:
+            osutil.unlock(file)

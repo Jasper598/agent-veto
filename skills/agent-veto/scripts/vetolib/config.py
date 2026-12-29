@@ -198,8 +198,8 @@ def _verify(table, settings, optional, where):
 
 def _read(repo):
     """What the settings file of `repo` holds, as tomllib reads it."""
-    try:
-        return tomllib.loads((repo.root / PATH).read_text(encoding="utf-8"))
+    try:  # utf-8-sig: Notepad and PowerShell on Windows put a mark at the start of what they save
+        return tomllib.loads((repo.root / PATH).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         raise Attention("there is no %s. Run: veto init" % PATH) from None
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
@@ -237,6 +237,17 @@ def load(repo):
 def key_variables(settings):
     """The environment variables that hold the keys of the advisers of `settings`."""
     return {row.api_key_env for row in settings.writers + settings.advisers if row.api_key_env}
+
+
+def named_key_variables(repo):
+    """The api_key_env names in the settings file of `repo`, also in one that load() refuses; none when
+    there is no file to read. For keeping keys from programs that have no business with them."""
+    try:
+        data = _read(repo)
+    except Attention:
+        return set()
+    rows = [row for name in ("writers", "advisers") if isinstance(data.get(name), list) for row in data[name]]
+    return {row["api_key_env"] for row in rows if isinstance(row, dict) and isinstance(row.get("api_key_env"), str)}
 
 
 # --- writing the roles back

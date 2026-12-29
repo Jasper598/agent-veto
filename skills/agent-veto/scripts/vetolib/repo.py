@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from vetolib import osutil, proc
+
 MINIMUM_GIT = (2, 29)
 LIST_PAUSES = (0.01, 0.02, 0.05, 0.1, 0.2)  # seconds before each new try of `git worktree list`
 
@@ -61,11 +63,11 @@ def _environment():
     """
     env = dict(os.environ)
     try:
-        listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], env=env,
+        listed = subprocess.run(proc.command_line(["git", "rev-parse", "--local-env-vars"], env), env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True)
     except FileNotFoundError:
         raise Attention("git is not installed or not on PATH") from None
-    for name in os.fsdecode(listed.stdout).split():
+    for name in osutil.decode(listed.stdout).split():
         env.pop(name, None)
     env.update(GIT_TERMINAL_PROMPT="0", GIT_EDITOR="true", LC_ALL="C", GIT_NO_REPLACE_OBJECTS="1")
     return env
@@ -129,10 +131,11 @@ class Repo:
         Raises:
             GitError: the command failed and ok is True.
         """
-        options = {"input": os.fsencode(input)} if input is not None else {"stdin": subprocess.DEVNULL}
-        done = subprocess.run(["git", *args], cwd=cwd or self.root, capture_output=True,
-                              env={**self.env, **(env or {})}, **options)
-        done.stdout, done.stderr = os.fsdecode(done.stdout), os.fsdecode(done.stderr)
+        options = {"input": osutil.encode(input)} if input is not None else {"stdin": subprocess.DEVNULL}
+        env = {**self.env, **(env or {})}
+        done = subprocess.run(proc.command_line(["git", *args], env), cwd=cwd or self.root, capture_output=True,
+                              env=env, **options)
+        done.stdout, done.stderr = osutil.decode(done.stdout), osutil.decode(done.stderr)
         if not ok:
             return done
         if done.returncode:
@@ -146,7 +149,7 @@ class Repo:
         Read it to the end inside the block. Raises GitError on leaving the block if Git failed.
         """
         with tempfile.TemporaryFile() as errors:
-            process = subprocess.Popen(["git", *args], cwd=self.root, env=self.env,
+            process = subprocess.Popen(proc.command_line(["git", *args], self.env), cwd=self.root, env=self.env,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
             try:
                 yield process.stdout
@@ -158,7 +161,7 @@ class Repo:
                 process.wait()
             if process.returncode:
                 errors.seek(0)
-                raise GitError(args, process.returncode, os.fsdecode(errors.read()))
+                raise GitError(args, process.returncode, osutil.decode(errors.read()))
 
     def rev(self, name):
         """The full id of the commit `name` points to, or None if there is no such commit.

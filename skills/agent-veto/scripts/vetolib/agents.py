@@ -9,7 +9,6 @@ address and nowhere else, and blanks it in whatever comes back before that is sh
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import urllib.error
@@ -17,8 +16,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from vetolib import config, leaks
-from vetolib.merge import kill_group
+from vetolib import config, leaks, osutil, proc
 from vetolib.repo import Attention
 
 # The command on PATH of each tool that veto knows, and the name that Orca and the settings give the tool.
@@ -60,8 +58,7 @@ def orca_command():
 def orca(repo, *args, timeout=60):
     """Run the orca CLI at the top of the repository. Returns the CompletedProcess; may raise OSError or
     subprocess.TimeoutExpired."""
-    return subprocess.run([orca_command(), *args], cwd=repo.root, capture_output=True, text=True, errors="replace",
-                          stdin=subprocess.DEVNULL, timeout=timeout)
+    return proc.captured([orca_command(), *args], cwd=repo.root, timeout=timeout, text=True)
 
 
 def orca_repo(repo, ask=orca):
@@ -69,19 +66,20 @@ def orca_repo(repo, ask=orca):
     this session and gives no id; (None, None) when Orca did not open it. `ask` runs the orca CLI."""
     if not in_orca_session():
         return None, None
-    paths = {str(repo.root), os.path.realpath(repo.root)}
+    key = osutil.path_key(repo.root)
     why = "does not list this repository"
     try:
         done = ask(repo, "repo", "list", "--json")
         try:
             for entry in json.loads(done.stdout)["result"]["repos"]:
-                if os.path.realpath(entry["path"]) in paths:
+                if osutil.path_key(entry["path"]) == key:
                     return entry["id"], None
         except (ValueError, KeyError, TypeError):
             done = ask(repo, "repo", "list")  # lines of "<id>  <name>  <path>"
+            paths = {os.path.normcase(str(repo.root)), key}
             for line in done.stdout.split("\n"):
                 line = line.removesuffix("  (hidden)")
-                if any(line.endswith("  " + path) for path in paths):
+                if any(os.path.normcase(line).endswith("  " + path) for path in paths):
                     return line.split()[0], None
             if done.returncode:
                 why = "could not list its repositories: " + (done.stderr or done.stdout).strip()
@@ -93,25 +91,26 @@ def orca_repo(repo, ask=orca):
 # --- what is here
 
 
-def _quick(repo, command, timeout):
+def _quick(repo, command, timeout, env=None):
     """subprocess.run of `command` at the top of the repository with a limit of time, but its output goes
     to a file, not through a pipe that a process it leaves behind could hold open, and all of its
     processes are stopped at the end. Returns a CompletedProcess without stderr."""
     with tempfile.TemporaryFile() as output:
-        process = subprocess.Popen(command, cwd=repo.root, stdin=subprocess.DEVNULL, stdout=output,
-                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        process = proc.popen(proc.command_line(command, env), cwd=repo.root, env=env, stdin=subprocess.DEVNULL,
+                             stdout=output, stderr=subprocess.DEVNULL)
         try:
             code = process.wait(timeout)
         finally:
-            kill_group(process)
+            proc.kill_group(process)
         output.seek(0)
-        return subprocess.CompletedProcess(command, code, output.read(4 << 20).decode("utf-8", "replace"), "")
+        text = output.read(4 << 20).decode("utf-8", "replace").replace("\r\n", "\n")
+        return subprocess.CompletedProcess(command, code, text, "")
 
 
-def _printed(repo, command, timeout):
+def _printed(repo, command, timeout, env):
     """What `command` prints, or None when it cannot be run, fails or takes too long."""
     try:
-        done = _quick(repo, command, timeout)
+        done = _quick(repo, command, timeout, env)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return None if done.returncode else done.stdout
@@ -176,20 +175,22 @@ def discover_catalog(repo):
          "api_templates": [{"id", "label", "api_base", "api_key_env", "env_present", "models": [str]}]}
         No value of an environment variable is in it.
     """
-    on_path = [name for name in COMMANDS if shutil.which(name)]
+    on_path = [name for name in COMMANDS if proc.which(name)]
     here = {COMMANDS[name] for name in on_path}
+    # The tools only say what they have, and have no business with the keys of the advisers.
+    env = osutil.without(os.environ, config.named_key_variables(repo))
 
     def from_orca(*args):
-        return _result(_printed(repo, [orca_command(), *args], ORCA_TIMEOUT))
+        return _result(_printed(repo, [orca_command(), *args], ORCA_TIMEOUT, env))
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         bound = pool.submit(orca_repo, repo,
-                            lambda repo, *args: _quick(repo, [orca_command(), *args], ORCA_TIMEOUT))
+                            lambda repo, *args: _quick(repo, [orca_command(), *args], ORCA_TIMEOUT, env))
         names = pool.submit(from_orca, "agent", "installed", "--json")
         models = pool.submit(from_orca, "agent", "models", "--json")
         names, models = _orca_agents(names.result()), _orca_models(models.result())
         known = set(names or models)  # what Orca says it can start
-        listing = {name: pool.submit(_printed, repo, [name, "models"], LIST_TIMEOUT)
+        listing = {name: pool.submit(_printed, repo, [name, "models"], LIST_TIMEOUT, env)
                    for name in ("opencode", "opencode2") if name in on_path and not models.get(name)}
         for name, printed in listing.items():
             models[name] = _listed(printed.result())

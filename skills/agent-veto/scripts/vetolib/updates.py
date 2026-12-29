@@ -3,10 +3,10 @@
 import contextlib
 import os
 import re
-import signal
 import subprocess
 
 import vetolib
+from vetolib import proc
 
 TIMEOUT = 10  # seconds
 _RELEASE = re.compile(r"refs/tags/v([0-9]+)\.([0-9]+)\.([0-9]+)$", re.MULTILINE)  # no pre-releases
@@ -46,9 +46,9 @@ def _releases(url):
     # credential.helper=: some builds of Git, Apple's among them, bring one of their own.
     command = ["git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", url]
     try:
-        # A session of its own: no terminal to ask on, and its helpers can be stopped with it.
-        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        # A group of its own: no terminal to ask on, and its helpers can be stopped with it.
+        process = proc.popen(proc.command_line(command, env), env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
         return None
     try:
@@ -57,9 +57,11 @@ def _releases(url):
         return None
     finally:
         if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+            proc.kill_group(process)
+            with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
+                process.communicate(timeout=TIMEOUT)  # what is left in the pipe, which is closed then
+        else:
+            proc.release(process)
     if process.returncode:
         return None
     return [tuple(map(int, found)) for found in _RELEASE.findall(out.decode(errors="replace"))]

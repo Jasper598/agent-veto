@@ -15,13 +15,15 @@ veto's commands.
 import hmac
 import json
 import secrets
+import signal
+import socket
 import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from vetolib import config, leaks, status
+from vetolib import config, leaks, osutil, status
 from vetolib.repo import Attention, Repo
 
 MAX_BODY = 256 * 1024  # bytes of a request that saves the roles
@@ -46,6 +48,9 @@ def cmd_panel(repo, *, port: int = 0, open_browser: bool = True) -> int:
     except OSError as error:
         raise Attention("veto panel cannot listen on 127.0.0.1:%d: %s. Without --port it takes a free one."
                         % (port, error)) from None
+    # Ctrl-Break, which Windows also sends to stop a group of processes, ends it as Ctrl-C does.
+    if hasattr(signal, "SIGBREAK") and threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
     with server:
         try:
             print("veto panel: %s" % server.url)
@@ -69,6 +74,13 @@ class Panel(ThreadingHTTPServer):
     """The server of one repository. `url` is the link to its page, with the key."""
 
     daemon_threads = True
+    # On Windows SO_REUSEADDR lets a second server take a port that is in use.
+    allow_reuse_address = not osutil.WINDOWS
+
+    def server_bind(self):
+        if osutil.WINDOWS:  # nor may another program take it from this one
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def __init__(self, repo, port=0):
         self.repo = repo
@@ -134,8 +146,7 @@ class _Request(BaseHTTPRequestHandler):
         return hmac.compare_digest(given.encode("utf-8", "replace"), self.server.token.encode())
 
     def _catalog(self):
-        # Imported here, not above: agents needs parts of veto merge, and veto.py loads this module
-        # before it knows which command is to run.
+        # Imported here, not above: veto.py loads this module before it knows which command is to run.
         from vetolib import agents
 
         return agents.discover_catalog(Repo(self.server.repo.root))
@@ -1167,3 +1178,5 @@ detect();
 </body>
 </html>
 """.encode()
+if osutil.WINDOWS:  # the owner's command runs in cmd.exe there, which writes a variable as %NAME%
+    PAGE = PAGE.replace(b'"$VETO_PROMPT_FILE"', b'"%VETO_PROMPT_FILE%"')

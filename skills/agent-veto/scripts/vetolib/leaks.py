@@ -3,11 +3,10 @@
 config.py asks has_secret_text() the same about the values that the owner writes into the settings.
 """
 
-import os
 import re
 from typing import NamedTuple
 
-from vetolib import config
+from vetolib import config, osutil
 
 _PATTERNS = [(kind, re.compile(pattern)) for kind, pattern in (
     ("private key", rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
@@ -97,10 +96,10 @@ def _kind_of_name(path):
 
 def _shown(path):
     """The path, with anything that looks like a secret in it blanked out."""
-    name = os.fsencode(path)
+    name = osutil.encode(path)
     for _, pattern in _PATTERNS:
         name = pattern.sub(b"***", name)
-    return os.fsdecode(name)
+    return osutil.decode(name)
 
 
 def _unquote(name):
@@ -119,8 +118,8 @@ def _file_of(header):
     """The file a "diff --git a/P b/P" or "diff --combined P" line is about."""
     _, form, rest = header.split(b" ", 2)
     if form == b"--git":  # without renames both halves name the same file, so they are equally long
-        return os.fsdecode(_unquote(rest[:(len(rest) - 1) // 2])[2:])
-    return os.fsdecode(_unquote(rest))
+        return osutil.decode(_unquote(rest[:(len(rest) - 1) // 2])[2:])
+    return osutil.decode(_unquote(rest))
 
 
 def _binary_in_merge(repo, commit, parents, path):
