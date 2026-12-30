@@ -41,10 +41,13 @@ def run(repo, args):
                 print("door: " + fault)
             else:
                 print("door: locked")
-        bad_settings = _settings(repo)
+        settings, bad_settings = _settings(repo)
         if bad_settings:
             wrong.append("the settings cannot be used")
             print("settings: " + bad_settings)
+        else:
+            _show_roles_and_rules(settings)
+        policy = settings.policy if settings else config.Policy()
         outside = None
         if alone:  # otherwise a move that is under way looks like one from outside
             try:
@@ -63,7 +66,7 @@ def run(repo, args):
         waiting, gone = state.still_waiting()
         back = _sent_back(repo, record, main, waiting)
         _show_main(repo, record)
-        _show_version(repo, record)
+        _show_version(repo, record, policy)
         if not safe:  # there, nothing is to be changed
             _show_workspaces(repo, record)
         _show_waiting(repo, waiting)
@@ -73,7 +76,7 @@ def run(repo, args):
         left = repo.left_by_merge(repo.home()) if alone else None
         _show_left(repo, left)
         _print_next(_steps_in_safe_mode(repo, outside, left) if safe else
-                    _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting, back))
+                    _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting, back, policy))
     if wrong:
         sys.stdout.flush()
         raise Attention("%s. See above for what to do." % " and ".join(wrong))
@@ -90,12 +93,11 @@ def _ordinary(repo):
 
 
 def _settings(repo):
-    """Why the settings cannot be used, or None."""
+    """(the settings, None), or (None, why they cannot be used)."""
     try:
-        config.load(repo)
+        return config.load(repo), None
     except Attention as bad:
-        return str(bad)
-    return None
+        return None, str(bad)
 
 
 def _door(repo, state):
@@ -150,6 +152,23 @@ def _sent_back(repo, record, main, waiting):
 # --- the report
 
 
+def _show_roles_and_rules(settings):
+    """[lead] and the rules that are on: whoever takes over the work reads them here first."""
+    lead = settings.lead
+    if lead:
+        how = {"cli": ", ".join(filter(None, (lead.agent, lead.model, lead.effort))),
+               "command": "the command " + " ".join(lead.command.split()),
+               "api": "%s at %s" % (lead.model, lead.api_base)}[lead.mode]
+        print("\nlead: " + leaks.blanked("%s (%s)" % (lead.name, how) if lead.name else how))
+        for line in leaks.blanked(lead.role_prompt).splitlines():
+            print("  " + line)
+    rules = [rule for rule in settings.rules if rule.enabled]
+    if rules:
+        print("\nrules of the project that are on, each with whom it is for:")
+        for rule in rules:
+            print("  - [%s] %s" % (rule.scope, "\n    ".join(leaks.blanked(rule.text).strip().splitlines())))
+
+
 def _when(at):
     return "%s %s UTC" % (at[:10], at[11:16])
 
@@ -157,6 +176,11 @@ def _when(at):
 def _title(repo, commit):
     found = repo.git("log", "-1", "--no-show-signature", "--format=%s", commit, ok=False)
     return ' "%s"' % found.stdout.rstrip("\n") if found.returncode == 0 else ""
+
+
+# What "last in" says was run for what came in (versions.tier_of).
+_RUN = {"full": "tested", "fast": "fast-tested (full suite runs at release)",
+        "docs": "docs-only (tests skipped by policy; full suite runs at release)"}
 
 
 def _show_main(repo, record):
@@ -175,7 +199,7 @@ def _show_main(repo, record):
         what = "commits from outside the door that the owner claimed"
     else:
         what = "commits that the trusted remote already had"
-    print("  last in: %s, on %s, %s" % (what, _when(last["at"]), "tested" if last["tested"] else "NOT tested"))
+    print("  last in: %s, on %s, %s" % (what, _when(last["at"]), _RUN.get(versions.tier_of(last), "untested")))
 
 
 def _show_waiting(repo, waiting):
@@ -222,18 +246,19 @@ def _show_left(repo, left):
 # --- the version and the advice on it
 
 
-def _show_version(repo, record):
+def _show_version(repo, record, policy):
     start = versions.last_start(record)
     if start is None:
         new = versions.new_plans(repo, record)
         print("\nversion: none is open%s" % ("" if new else ", and there is no new plan"))
         for version in new:
-            print("  new plan %s: %s" % (version, _plan_look_words(repo, record, version)))
+            print("  new plan %s: %s" % (version, _plan_look_words(repo, record, version, policy)))
         return
     print("\nversion: %s is open since %s" % (start["version"], _when(start["at"])))
     look = versions.last_look(record, "code", start["version"])
     if look is None:
-        print("  its code has not been looked at yet")
+        print("  its code has not been looked at yet%s"
+              % ("" if policy.require_code_look else ", which the project's policy does not require"))
         return
     print("  look at its code, asked on %s:" % _when(look["at"]))
     for part in look["parts"]:
@@ -242,10 +267,11 @@ def _show_version(repo, record):
         print("    %s: %s" % (part.get("feature") or "all of it", answer))
 
 
-def _plan_look_words(repo, record, version):
+def _plan_look_words(repo, record, version, policy):
     look = versions.latest_plan_look(repo, record, version)
     if look is None:
-        return "not looked at yet"
+        return "not looked at yet%s" % ("" if policy.require_plan_look
+                                        else ", which the project's policy does not require")
     if look.answered:
         return "looked at, see %s" % look.path.relative_to(repo.root).as_posix()
     asked = versions.last_look(record, "plan", version)
@@ -339,7 +365,7 @@ def _in_the_way(repo, outside):
     return sorted(set(found))
 
 
-def _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting, sent_back):
+def _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting, sent_back, policy):
     steps = []
     if not alone:
         steps.append("Wait for the running command to finish, then run veto status again.")
@@ -367,7 +393,7 @@ def _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting
                      "%s read-tree -m -u %s %s" % (_git_in(repo.home()), left[1], repo.branch_tip(repo.base)))
     no_version = versions.open_version(record) is None
     if no_version and (waiting or sent_back):
-        steps += _open_a_version_first(repo, record)
+        steps += _open_a_version_first(repo, record, policy)
     for back, tip in sent_back:
         branch = back["branch"]
         if tip != back["commit"]:
@@ -381,11 +407,11 @@ def _next_steps(repo, record, alone, fault, bad_settings, outside, left, waiting
         steps.append("%s veto merge: it tests what is waiting and lets in what passes."
                      % ("Once a version is open, run" if no_version else "Run"))
     if not steps:
-        steps.append(_next_for_version(repo, record))
+        steps.append(_next_for_version(repo, record, policy))
     return steps
 
 
-def _open_a_version_first(repo, record):
+def _open_a_version_first(repo, record, policy):
     """What comes before anything can go in while no version is open."""
     steps = []
     release = versions.pending_release_tag(repo, record)
@@ -393,10 +419,15 @@ def _open_a_version_first(repo, record):
         steps.append(_missing_tag(repo, release))
     new = versions.new_plans(repo, record)
     name = new[0] if new else "<version>"
+    if not policy.require_plan_look and not (new and versions.latest_plan_look(repo, record, name)):
+        needs = ("%s/%s.md; plan review is turned off in the project's policy, so no look is needed. An answer from "
+                 "an item has to be newer than the last change of the plan." % (versions.PLANS, name))
+    else:
+        needs = ("%s/%s.md and an answered veto look plan %s, unless the owner says that no look is needed: --no-look."
+                 % (versions.PLANS, name, name))
     steps.append("No version is open, so veto merge takes nothing in. Get the owner's yes and run veto start %s "
-                 "--item <n> (or --said %s) before any veto merge. It needs %s/%s.md and an "
-                 "answered veto look plan %s, unless the owner says that no look is needed: --no-look."
-                 % (name, osutil.in_quotes("<their exact words>"), versions.PLANS, name, name))
+                 "--item <n> (or --said %s) before any veto merge. It needs %s"
+                 % (name, osutil.in_quotes("<their exact words>"), needs))
     return steps
 
 
@@ -413,29 +444,33 @@ def _missing_tag(repo, release):
                                                       version))
 
 
-def _next_for_version(repo, record):
+def _next_for_version(repo, record, policy):
     """The rows of the table below the first, for when nothing is left unfinished."""
     release = versions.pending_release_tag(repo, record)
     if release:
         return _missing_tag(repo, release)
     version = versions.open_version(record)
-    return _next_while_open(repo, record, version) if version else _next_to_open(repo, record)
+    return _next_while_open(repo, record, version, policy) if version else _next_to_open(repo, record, policy)
 
 
-def _list_to_show(repo, record, version):
-    """The "preview" entry whose list the owner is to be shown now, or None."""
+def _list_to_show(repo, record, version, policy):
+    """The "preview" entry whose list the owner is to be shown now, or None. veto release takes their answer to it
+    by the same rules."""
     preview = versions.last_preview(record)
-    look = versions.last_look(record, "code", version)
-    unanswered = look is not None and bool(versions.unanswered(repo, look))
-    # Before the look: a list made with --no-look needs none. Otherwise veto release refuses the owner's
-    # answer while a look that was asked for since the list is not answered.
-    if preview and preview["main"] == repo.branch_tip(repo.base) and (preview["no_look"] or not unanswered):
+    if preview is None or preview["main"] != repo.branch_tip(repo.base):
+        return None
+    # A list made with --no-look needs no look, unless one at the code was asked for since.
+    if preview.get("no_look") and not versions.looks_of(record[record.index(preview) + 1:], "code", version):
         return preview
-    return None
+    # Otherwise the latest look at the code has to be answered; without one, [policy] has to not ask for one.
+    look = versions.last_look(record, "code", version)
+    if look is None:
+        return None if policy.require_code_look else preview
+    return None if versions.unanswered(repo, look) else preview
 
 
-def _next_while_open(repo, record, version):
-    preview = _list_to_show(repo, record, version)
+def _next_while_open(repo, record, version, policy):
+    preview = _list_to_show(repo, record, version, policy)
     if preview:
         shown = "".join("\n" + ("      " + line).rstrip() for line in preview["shown"].splitlines())
         return ("Show the owner everything on the list below, which veto release %s made on %s. When they agree: "
@@ -443,8 +478,10 @@ def _next_while_open(repo, record, version):
                 % (version, _when(preview["at"]), version, osutil.in_quotes("<their exact words>"), shown))
     look = versions.last_look(record, "code", version)
     if look is None:
+        then = ("veto look code %s" % version if policy.require_code_look else
+                "veto release %s (the project's policy does not require a look at the code)" % version)
         return ("Give out the tasks of %s that are left, and let their work in with veto merge <branch>. Once all "
-                "of it is in main: veto look code %s" % (version, version))
+                "of it is in main: %s" % (version, then))
     if versions.unanswered(repo, look):
         return _wait_for("code", version)
     return ("Tell the owner every point of the advice on the code of %s, with the adviser's own text. The AI that "
@@ -452,12 +489,17 @@ def _next_while_open(repo, record, version):
             % (version, version))
 
 
-def _next_to_open(repo, record):
+def _next_to_open(repo, record, policy):
     new = versions.new_plans(repo, record)
     if not new:
         return "Write the plan of the next version: %s/<version>.md" % versions.PLANS
     version = new[0]
     look = versions.latest_plan_look(repo, record, version)
+    if look is None and not policy.require_plan_look:
+        return ("Plan review is turned off in the project's policy: show the owner the plan of %s (%s/%s.md) and get "
+                "their yes, then veto start %s --item <n> (or --said %s). An answer from an item has to be newer than "
+                "the last change of the plan."
+                % (version, versions.PLANS, version, version, osutil.in_quotes("<their exact words>")))
     if look is None:
         return ("Run veto look plan %s. Only if the owner chose to skip that look: veto start %s --no-look, with "
                 "--item <n> or --said %s" % (version, version, osutil.in_quotes("<their exact words>")))
@@ -526,11 +568,16 @@ def _print_next(steps):
 
 def settings_dict(settings):
     """What veto panel shows of the settings (a config.Config). The commands are blanked of anything that
-    looks like a key; the rows never hold one, because config.load() refuses it."""
-    return {"base": settings.base, "setup": [leaks.blanked(command) for command in settings.setup],
-            "test": [leaks.blanked(command) for command in settings.test], "test_minutes": settings.test_minutes,
-            "language": settings.language, "writers": [row.to_dict() for row in settings.writers],
-            "advisers": [row.to_dict() for row in settings.advisers]}
+    looks like a key; the roles and rules never hold one, because config.load() refuses it."""
+    def blanked(commands):
+        return [leaks.blanked(command) for command in commands]
+
+    return {"base": settings.base, "setup": blanked(settings.setup), "test": blanked(settings.test),
+            "fast_test": blanked(settings.fast_test), "test_minutes": settings.test_minutes,
+            "language": settings.language, "lead": settings.lead.to_dict() if settings.lead else None,
+            "writers": [row.to_dict() for row in settings.writers],
+            "advisers": [row.to_dict() for row in settings.advisers], "policy": settings.policy.to_dict(),
+            "rules": [rule.to_dict() for rule in settings.rules]}
 
 
 def snapshot(repo):
@@ -563,19 +610,21 @@ def snapshot(repo):
          None, None, False))
 
     def settings():
-        try:
-            return settings_dict(config.load(repo)), None
-        except Attention as bad:
-            return None, leaks.blanked(str(bad))
+        loaded, bad = _settings(repo)
+        return loaded, None if loaded else leaks.blanked(bad)
 
-    configured, config_error = part("settings", settings, (None, "the settings cannot be read"))
+    loaded, config_error = part("settings", settings, (None, "the settings cannot be read"))
+    configured = part("settings", lambda: settings_dict(loaded), None) if loaded else None
+    policy = loaded.policy if loaded else config.Policy()
+    readable = part("settings file", lambda: _readable(repo), True)
 
     def main_branch():
         now = repo.branch_tip(repo.base) if initialized else None
         last = next((entry for entry in reversed(record) if entry["kind"] == "in"), None)
         return {"commit": now or "", "short": (now or "")[:12], "subject": _subject(repo, now) if now else "",
                 "last_in": None if last is None else
-                {key: last.get(key) for key in ("at", "main", "branches", "tested", "owner", "outside")}}
+                {**{key: last.get(key) for key in ("at", "main", "branches", "tested", "owner", "outside")},
+                 "test_tier": versions.tier_of(last)}}
 
     main = part("main", main_branch, {"commit": "", "short": "", "subject": "", "last_in": None})
 
@@ -584,7 +633,8 @@ def snapshot(repo):
         new = versions.new_plans(repo, record)
         return {"open": start["version"] if start else None, "started_at": start["at"] if start else None,
                 "new_plan": new[0] if new else None,
-                "preview_ready": bool(start and initialized and _list_to_show(repo, record, start["version"]))}
+                "preview_ready": bool(start and initialized
+                                      and _list_to_show(repo, record, start["version"], policy))}
 
     version = part("version", version_now,
                    {"open": None, "started_at": None, "new_plan": None, "preview_ready": False})
@@ -603,17 +653,27 @@ def snapshot(repo):
         left = None if busy else repo.left_by_merge(repo.home())  # as veto status: not while one is at work
         if safe:
             return _steps_in_safe_mode(repo, outside, left)
-        return _next_steps(repo, record, not busy, fault, config_error, outside, left, waiting, back)
+        return _next_steps(repo, record, not busy, fault, config_error, outside, left, waiting, back, policy)
 
     steps = part("next steps", next_steps, [])
     cleanup = [] if safe else part("cleanup", lambda: _cleanup_commands(repo, record), [])
     return {"initialized": initialized, "busy": busy,
             "safe_mode": None if safe is None else
             {key: getattr(safe, key) for key in ("at", "command", "error", "log", "version")},
-            "door": door_now, "config_error": config_error, "config": configured, "main": main,
+            "door": door_now, "config_error": config_error, "config": configured, "config_readable": readable,
+            "main": main,
             "version": version, "looks": looks, "waiting": queued, "withdrawn": withdrawn, "sent_back": sent_back,
             "cleanup_commands": cleanup, "next_steps": steps, "errors": errors, "repository": str(repo.root),
             "veto": vetolib.VERSION, "checked_at": timestamp()}
+
+
+def _readable(repo):
+    """True if the settings file is there and is TOML, so that veto panel can save into it."""
+    try:
+        config._read(repo)
+    except Attention:
+        return False
+    return True
 
 
 def _busy(state):

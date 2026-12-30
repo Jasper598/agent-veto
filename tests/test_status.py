@@ -417,6 +417,117 @@ class TheSnapshot(Status):
         self.same_next_steps(project, code=2)
 
 
+class ThePolicy(Status):
+    """What [policy] leaves out, the next steps leave out too; a look that was asked for is still waited for."""
+
+    steps, plan, look, answer = Versions.steps, Versions.plan, Versions.look, Versions.answer
+    listed_by_release, same_next_steps = Versions.listed_by_release, TheSnapshot.same_next_steps
+
+    def test_without_a_plan_look_the_owners_yes_to_the_plan_is_next(self):
+        project = self.shop(version=None, policy={"require_plan_look": False})
+        self.plan(project, "v2")
+        self.assertIn("new plan v2: not looked at yet, which the project's policy does not require",
+                      self.status(project))
+        steps = self.steps(project)
+        self.assertIn("Plan review is turned off in the project's policy: show the owner the plan of v2 "
+                      "(.shared_agent/plans/v2.md) and get their yes, then veto start v2 --item <n>", steps)
+        self.assertNotIn("veto look plan", steps)
+        self.assertNotIn("--no-look", steps)
+        self.same_next_steps(project)
+
+        project.state().hand_in("x", project.work("x", good("x")))  # waits until a version is open
+        steps = self.steps(project)
+        self.assertIn("It needs .shared_agent/plans/v2.md; plan review is turned off in the project's policy, so no "
+                      "look is needed.", steps)
+        self.assertNotIn("veto look plan", steps)
+
+        # A look that was asked for all the same is waited for, and its advice goes to the owner.
+        project.state().drop(project.state().waiting()[0])
+        self.look(project, "plan", "v2", ("plan-1", None))
+        steps = self.steps(project)
+        self.assertIn("Wait for the look at the plan of v2.", steps)
+        self.assertNotIn("veto start v2", steps)
+        self.answer(project, "v2", "plan-1")
+        steps = self.steps(project)
+        self.assertIn("(.shared_agent/looks/v2/plan-1.md)", steps)
+        self.assertIn("veto start v2 --item <n>", steps)
+
+    def test_without_a_code_look_the_release_is_next(self):
+        project = self.shop(policy={"require_code_look": False})
+        self.assertIn("its code has not been looked at yet, which the project's policy does not require",
+                      self.status(project))
+        steps = self.steps(project)
+        self.assertIn("veto merge <branch>", steps)
+        self.assertIn("veto release v1 (the project's policy does not require a look at the code)", steps)
+        self.assertNotIn("veto look code", steps)
+        self.same_next_steps(project)
+
+        # The list of a release that needed no look is shown again, but not once a look is required.
+        self.listed_by_release(project, "Tests passed on main.")
+        self.assertIn("Tests passed on main.", self.steps(project))
+        project.configure(test=[merge_helpers.CHECKS])
+        self.assertNotIn("Tests passed on main.", self.steps(project))
+        project.configure(test=[merge_helpers.CHECKS], policy={"require_code_look": False})
+
+        self.look(project, "code", "v1", ("code-1", None))  # asked for all the same: it is waited for
+        steps = self.steps(project)
+        self.assertIn("Wait for the look at the code of v1.", steps)
+        self.assertNotIn("Tests passed on main.", steps)
+
+    def test_a_look_asked_for_after_a_list_without_one_is_waited_for(self):
+        project = self.shop()
+        self.listed_by_release(project, "Tests passed on main.", no_look=True)
+        self.assertIn("Tests passed on main.", self.steps(project))
+        self.look(project, "code", "v1", ("code-1", None))
+        steps = self.steps(project)
+        self.assertIn("Wait for the look at the code of v1.", steps)
+        self.assertNotIn("Tests passed on main.", steps)
+
+
+class WhatWasRun(Status):
+    def test_the_last_change_that_came_in_says_how_it_was_tested(self):
+        project = self.shop(fast_test=[merge_helpers.CHECKS], policy={"skip_tests_for_docs": True})
+
+        def last_in(tier):
+            self.assertEqual(snapshot(project.repo())["main"]["last_in"]["test_tier"], tier)
+            return re.search(r"(?m)^  last in: .*? UTC, (.*)$", self.status(project))[1]
+
+        project.work("x", good("x"))
+        self.merge(project, "x")
+        self.assertEqual(last_in("fast"), "fast-tested (full suite runs at release)")
+        project.work("notes", {"notes.md": "about\n"})
+        self.merge(project, "notes")
+        self.assertEqual(last_in("docs"), "docs-only (tests skipped by policy; full suite runs at release)")
+        project.work("hot", good("hot"))
+        done = project.veto("allow", "hot", "--said", "let it in")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(last_in("none"), "untested")
+        project.configure(test=[merge_helpers.CHECKS])  # no fast test any more: the full one is run
+        project.work("y", good("y"))
+        self.merge(project, "y")
+        self.assertEqual(last_in("full"), "tested")
+
+
+class TheLeadAndTheRules(Status):
+    def test_they_are_told_to_whoever_takes_over(self):
+        out = self.status(self.shop())
+        self.assertNotIn("\nlead:", out)
+        self.assertNotIn("rules of the project", out)
+
+        project = self.shop(
+            lead={"agent": "claude", "model": "some-model", "effort": "high", "name": "总负责人",
+                  "role_prompt": "汇报用大白话。\n先给主人看计划。"},
+            rules=[{"text": "给主人汇报一律用大白话短句"}, {"text": "Add no dependency.\nAsk first.", "scope": "writers"},
+                   {"text": "switched off", "enabled": False}])
+        out = self.status(project)
+        self.assertIn("\nlead: 总负责人 (claude, some-model, high)\n  汇报用大白话。\n  先给主人看计划。\n", out)
+        self.assertIn("\n  - [all] 给主人汇报一律用大白话短句\n  - [writers] Add no dependency.\n    Ask first.\n", out)
+        self.assertNotIn("switched off", out)
+        shown = snapshot(project.repo())["config"]
+        self.assertEqual((shown["lead"]["name"], [rule["enabled"] for rule in shown["rules"]],
+                          shown["policy"]["require_plan_look"]), ("总负责人", [True, True, False], True))
+
+
 class TheDoor(Status):
     def commands(self, out):
         """The chain of commands that status prints for the owner, as one piece of text."""
