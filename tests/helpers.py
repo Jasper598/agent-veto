@@ -197,16 +197,18 @@ class Project:
         self.state().append("init", main=self.rev())
 
     def configure(self, **settings):
-        """Write .shared_agent/config.toml; `settings` replace the defaults."""
+        """Write .shared_agent/config.toml; `settings` replace the defaults. A dict, such as lead or policy, is
+        a table of its own; writers, advisers and rules are tables that repeat."""
         agent = [{"agent": "claude", "model": "some-model", "effort": "high"}]
         values = {"base": "main", "test": [], "test_minutes": 1, "language": "English",
                   "writers": agent, "advisers": agent, **settings}
-        tables = {name: values.pop(name) for name in ("writers", "advisers")}
+        repeated = {name: values.pop(name) for name in ("writers", "advisers", "rules") if name in values}
+        single = {name: values.pop(name) for name in list(values) if isinstance(values[name], dict)}
         lines = ["%s = %s" % (name, json.dumps(value)) for name, value in values.items()]
-        for name, entries in tables.items():
-            for entry in entries:
-                lines.append("[[%s]]" % name)
-                lines += ["%s = %s" % (key, json.dumps(value)) for key, value in entry.items()]
+        for header, entry in [*(("[%s]" % name, entry) for name, entry in single.items()),
+                              *(("[[%s]]" % name, entry) for name, entries in repeated.items() for entry in entries)]:
+            lines.append(header)
+            lines += ["%s = %s" % (key, json.dumps(value)) for key, value in entry.items()]
         self.write(".shared_agent/config.toml", "\n".join(lines) + "\n")
         exclude = self.root / ".git" / "info" / "exclude"
         exclude.parent.mkdir(exist_ok=True)

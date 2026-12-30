@@ -87,13 +87,13 @@ Antigravity 是 $HOME/.gemini/config/skills/agent-veto），
 | 在 Orca 里 | Orca 里开启的工具：Claude、Codex（GPT）、Antigravity（Gemini）、OpenCode 等 | 可以 | 可以 |
 | OpenCode | DeepSeek、智谱 GLM（智谱清言）、通义千问（Qwen）、Kimi、OpenRouter、本机 Ollama 等很多 | 可以 | 可以，项目里任何文件都能翻 |
 | Claude Code、Codex、Antigravity，或你自己的命令行 | Claude、GPT、Gemini，或你的命令能跑的任何 AI | 可以 | 可以；Antigravity 只能在 Orca 里 |
-| 兼容 OpenAI 的接口，不用装编程工具 | DeepSeek、智谱 GLM、千问、Kimi、OpenRouter、本机 Ollama 等 | 不行 | 可以：收到计划和代码改动 |
+| 兼容 OpenAI 的接口，不用装编程工具 | DeepSeek、智谱 GLM、千问、Kimi、OpenRouter、本机 Ollama 等 | 可以，用 `veto write`：收到任务和你指定的文件 | 可以：收到计划和代码改动 |
 
 **密钥永远不写进设置文件。** 接口这种接法里，`api_key_env` 只写环境变量的*名字*，例如 `DEEPSEEK_API_KEY` 或 `ZHIPUAI_API_KEY`；本机 Ollama 不用密钥。看起来像密钥的内容 veto 直接拒收，跑测试时也不会把这些变量交给待测代码。
 
 提意见时两者的区别：OpenCode 能打开项目里任何文件，包括这次没改的；直连接口打不开文件，只收到计划，看代码时再附上本版的代码改动（太大会截断）。
 
-在[看板](#可视化看板veto-panel)里选，或者自己写 `.shared_agent/config.toml`：只改 `[[writers]]` 和 `[[advisers]]` 这几张表，`base`、`setup`、`test` 原样保留。每张表写一种接法：`agent` 加 `model`，或 `command`，或（只限提意见的）`api_base` 加 `model` 和 `api_key_env`。写代码用第一张 writer 表；提意见按 adviser 表的顺序问。模型名会变，用你账号里有的。
+在[看板](#可视化看板veto-panel)里选，或者自己写 `.shared_agent/config.toml`：只改 `[[writers]]` 和 `[[advisers]]` 这几张表，`base`、`setup`、`test` 原样保留。每张表写一种接法：`agent` 加 `model`，或 `command`，或 `api_base` 加 `model` 和 `api_key_env`。写代码用第一张 writer 表；提意见按 adviser 表的顺序问。模型名会变，用你账号里有的。
 
 **DeepSeek：** OpenCode 写代码，DeepSeek 接口提意见。先在 OpenCode 里接一次 DeepSeek（`opencode auth login`），再把密钥放进环境变量 `DEEPSEEK_API_KEY` 供接口用。
 
@@ -647,7 +647,7 @@ veto release v0.2.0 --item 13
 | `test` | 完整测试命令；写 `[]` 时，每一次进门都记为“没测过” |
 | `test_minutes` | 一次完整测试的时间上限（分钟） |
 | `language` | 提意见用什么语言写 |
-| `writers`、`advisers` | 一张或几张表，每张写一种接法：`agent` 加 `model`，或 `command`，或（只限 adviser）`api_base`、`model`、`api_key_env`；`effort` 可省。负责人用第一个 writer，adviser 按顺序换。见[手头有什么 AI 就用什么](#手头有什么-ai-就用什么) |
+| `writers`、`advisers` | 一张或几张表，每张写一种接法：`agent` 加 `model`，或 `command`，或 `api_base`、`model`、`api_key_env`；`effort` 可省。负责人用第一个 writer，adviser 按顺序换。见[手头有什么 AI 就用什么](#手头有什么-ai-就用什么) |
 | `secrets_ok` | 允许放假密钥的测试文件（可省） |
 | `generated` | 看代码时跳过的文件（可省） |
 
@@ -663,10 +663,11 @@ veto release v0.2.0 --item 13
 | `veto panel [--port <n>] [--no-open]` | 在本机（`127.0.0.1`）打开看板：查看项目（安全模式里也行），挑选写代码和提意见的 AI。`Ctrl+C` 关闭；`--no-open` 不自动开浏览器 |
 | `veto init` | 列出安装会改什么；什么都不改 |
 | `veto init --yes` | 安装；更新 veto 以后也跑它。在安全模式里要加 `--said '<原话>'` 或 `--item <编号>` 才能退出 |
+| `veto write <分支> --task-file <路径> [--file <相对路径>]... [--writer <编号或名字>]` | 让接口或 `command` 写手在单独的工作区里、在 `<分支>` 上做一个任务；`--file` 把那个文件一起发过去。需要有开着的版本 |
 | `veto merge <分支> ...` | 查密码、合成一批测试，过的进门，没过的退回。不写分支就处理排队的。需要有开着的版本 |
 | `veto allow [<分支>] --said '<原话>'` | 主人发话，不测放进一样东西（也可用 `--item <编号>`） |
 | `veto allow --outside --said '<原话>'` | 认领从门外进了主分支的提交（也可用 `--item <编号>`） |
-| `veto look plan <版本>` | 请新开的 AI 看计划。`--next` 换下一个；`--name '<名字>'` 是 Orca 里显示的名字 |
+| `veto look plan <版本>` | 请新开的 AI 看计划。`--next` 换下一个；`--adviser <编号或名字>` 指定一个；`--name '<名字>'` 是 Orca 里显示的名字 |
 | `veto look code <版本>` | 请新开的 AI 看代码。还可以用 `--feature '<功能>=<分支>,<分支>'`，每个功能写一次 |
 | `veto start <版本> --said '<原话>'` | 主人点头开工（或 `--item <编号>`）。`--no-look` 跳过看计划 |
 | `veto release <版本>` | 列出这一版的底细；主分支没测过就先测。`--no-look` 跳过看代码 |

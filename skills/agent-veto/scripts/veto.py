@@ -6,15 +6,16 @@ are both in vetolib/install.py, and panel has cmd_panel(repo, port=, open_browse
     init:             .yes (bool), and at most one of .item (str) and .said (str)
     uninstall:        .yes (bool)
     merge:            .branches (list of names, possibly empty)
+    write:            .branch, .task_file, .file (list of the --file paths, possibly empty) and .writer (str)
     allow:            .branch (name or None), exactly one of .item (str) and .said (str), and .outside (bool)
     look:             .what ("plan" or "code"), .version, .feature (list of the --feature texts, possibly
-                      empty), .next (bool) and .name (str or None)
+                      empty), .adviser (str or None), .next (bool) and .name (str or None)
     start:            .version, exactly one of .item (str) and .said (str), and .no_look (bool)
     release:          .version, at most one of .item (str) and .said (str), and .no_look (bool)
     status:           nothing more
     panel:            .port (int, 0 for any free one) and .no_open (bool)
 
-merge, allow, look, start, release, init --yes and uninstall --yes go into safe mode
+merge, write, allow, look, start, release, init --yes and uninstall --yes go into safe mode
 (vetolib/safe_mode.py) on an error that veto did not foresee.
 
 This file keeps to old syntax so that an old Python can still say what is wrong.
@@ -35,7 +36,8 @@ try:
     import signal
     import traceback
 
-    from vetolib import allow, door, install, look, merge, osutil, panel, release, safe_mode, start, status, updates
+    from vetolib import (allow, door, install, look, merge, osutil, panel, release, safe_mode, start, status, updates,
+                         write)
     from vetolib.repo import Attention, Repo
     from vetolib.state import State
 except Exception:  # never 1, which would blame a change for this
@@ -45,10 +47,10 @@ except Exception:  # never 1, which would blame a change for this
                      "skill again. No change is to blame.\n")
     sys.exit(2)
 
-COMMANDS = {"init": install, "uninstall": install, "merge": merge, "allow": allow, "look": look, "start": start,
-            "release": release, "status": status, "panel": panel}
+COMMANDS = {"init": install, "uninstall": install, "merge": merge, "write": write, "allow": allow, "look": look,
+            "start": start, "release": release, "status": status, "panel": panel}
 # These change things whatever their options: they stop in safe mode, and a fault in them leads into it.
-CHANGING = ("merge", "allow", "look", "start", "release")
+CHANGING = ("merge", "write", "allow", "look", "start", "release")
 # These open also in safe mode or with a broken door, and show what is wrong, so that it can be fixed.
 SHOWING = ("status", "panel")
 
@@ -76,6 +78,14 @@ def parse(argv):
     word.add_argument("--said", metavar="TEXT", help="to end safe mode: the owner's own words")
     merge = commands.add_parser("merge", help="test branches as one batch and let in the good ones", **exact)
     merge.add_argument("branches", nargs="*", metavar="branch")
+    write = commands.add_parser("write", help="have a writer with a command or an API make a change on a branch",
+                                **exact)
+    write.add_argument("branch")
+    write.add_argument("--task-file", required=True, metavar="PATH", help="the file that says what to do")
+    write.add_argument("--file", action="append", default=[], metavar="PATH",
+                       help="a file of the branch that the writer is given, once for each")
+    write.add_argument("--writer", default="1", metavar="N",
+                       help="which [[writers]] row, by number from 1 or by name (default: 1)")
     allow = commands.add_parser("allow", help="let in without tests, on the owner's word", **exact)
     allow.add_argument("branch", nargs="?", help="leave out for the owner's own work on the main branch")
     word = allow.add_mutually_exclusive_group(required=True)
@@ -88,6 +98,8 @@ def parse(argv):
     look.add_argument("version")
     look.add_argument("--feature", action="append", default=[], metavar="TEXT",
                       help="for code, once for each feature: '<name>=<branch>,<branch>'")
+    look.add_argument("--adviser", metavar="N",
+                      help="ask this [[advisers]] row, by number from 1 or by name (default: 1)")
     look.add_argument("--next", action="store_true", help="ask the next adviser what the last one did not answer")
     look.add_argument("--name", metavar="TEXT", help="the name the owner sees in Orca's sidebar")
     start = commands.add_parser("start", help="start a version, on the owner's word", **exact)

@@ -123,7 +123,7 @@ Any AI agent or model that you have an account or an API key for can take part:
 | In Orca | the agents turned on in Orca: Claude, Codex (GPT), Gemini through Antigravity, OpenCode and more | yes | yes |
 | OpenCode | DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter, a local model in Ollama and many more | yes | yes, and it can open any file of the project |
 | Claude Code, Codex, Antigravity, or your own command line | Claude, GPT, Gemini, or whatever your command runs | yes | yes; Antigravity only inside Orca |
-| An OpenAI-compatible API, no coding tool needed | DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter, a local Ollama and others | no | yes: it gets the plan and the code changes |
+| An OpenAI-compatible API, no coding tool needed | DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter, a local Ollama and others | yes, with `veto write`: it gets the task and the files you name | yes: it gets the plan and the code changes |
 
 **Your keys never go into the settings file.** For an API, `api_key_env` holds only the *name* of an
 environment variable, such as `DEEPSEEK_API_KEY` or `ZHIPUAI_API_KEY`; a local Ollama needs none. veto
@@ -135,7 +135,7 @@ changes of the version (a very large diff is cut off).
 
 Pick the AIs in the [dashboard](#your-dashboard-veto-panel), or write them into `.shared_agent/config.toml`
 yourself: change only the `[[writers]]` and `[[advisers]]` tables and keep `base`, `setup` and `test` as
-they are. Each table is one way to reach an AI: `agent` and `model`, or `command`, or (reviewers only)
+they are. Each table is one way to reach an AI: `agent` and `model`, or `command`, or
 `api_base` with `model` and `api_key_env`. The lead uses the first writer; reviewers are asked in order.
 Model names change, so use the ones that your account offers.
 
@@ -803,7 +803,7 @@ that no look is needed.
 | `test` | your full test commands; with `[]`, every change is recorded as untested |
 | `test_minutes` | time limit for one full test run |
 | `language` | the language the advisers write in |
-| `writers`, `advisers` | one or more tables, each one way to reach an AI: `agent` and `model`, or `command`, or (advisers only) `api_base`, `model` and `api_key_env`; `effort` is optional. The lead uses the first writer, and advisers are asked in order. See [Use any AI you have](#use-any-ai-you-have) |
+| `writers`, `advisers` | one or more tables, each one way to reach an AI: `agent` and `model`, or `command`, or `api_base`, `model` and `api_key_env`; `effort` is optional. The lead uses the first writer, and advisers are asked in order. See [Use any AI you have](#use-any-ai-you-have) |
 | `secrets_ok` | files that may hold made-up keys for tests (optional) |
 | `generated` | files left out of looks at the code (optional) |
 
@@ -822,10 +822,11 @@ fast-forward to commits that remote already has.
 | `veto panel [--port <n>] [--no-open]` | A page on this computer (`127.0.0.1`) that shows where the project stands, also in safe mode, and lets you choose the writers and reviewers. `Ctrl+C` stops it; `--no-open` leaves the browser closed |
 | `veto init` | List what installing would change; changes nothing |
 | `veto init --yes` | Install, or update after you updated veto. In safe mode, add `--said '<words>'` or `--item <n>` to end it |
+| `veto write <branch> --task-file <path> [--file <relpath>]... [--writer <number or name>]` | An API or `command` writer does a task on `<branch>`, in a workspace of its own; `--file` sends that file along. Needs an open version |
 | `veto merge <branch> ...` | Check and test the branches as one batch, let in what passes, send back the rest. Without a branch: what is waiting. Needs an open version |
 | `veto allow [<branch>] --said '<words>'` | Let in one thing without tests, on your word (or `--item <n>`) |
 | `veto allow --outside --said '<words>'` | Claim commits that reached `main` from outside (or `--item <n>`) |
-| `veto look plan <version>` | A fresh AI looks at the plan. `--next` asks the next adviser; `--name '<title>'` names it in Orca |
+| `veto look plan <version>` | A fresh AI looks at the plan. `--next` asks the next adviser; `--adviser <number or name>` picks one; `--name '<title>'` names it in Orca |
 | `veto look code <version>` | A fresh AI looks at the code. Also `--feature '<name>=<branch>,<branch>'`, once per feature |
 | `veto start <version> --said '<words>'` | Open a version on your yes (or `--item <n>`). `--no-look` skips the look at the plan |
 | `veto release <version>` | List what the version holds, testing `main` if it was not tested yet. `--no-look` skips the look at the code |

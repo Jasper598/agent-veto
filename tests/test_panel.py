@@ -310,7 +310,7 @@ class Saving(PanelCase):
                 {"test_minutes": 90}, {"api_key": KEY}, {KEY: ""})
         rows = (("writers", {**WRITER, "test": ""}), ("advisers", {**ADVISER, "api_key": KEY}),
                 ("advisers", {**ADVISER, "api_base": "http://api.example.invalid/v1"}),
-                ("advisers", {**ADVISER, "api_key_env": KEY}), ("writers", ADVISER),
+                ("advisers", {**ADVISER, "api_key_env": KEY}), ("writers", {**ADVISER, "agent": "claude"}),
                 ("writers", {"mode": "command", "command": "tool --key " + KEY}))
         refused = [{**ROLES, **more} for more in gate] + [{**ROLES, name: [row]} for name, row in rows] + [
             {**ROLES, "writers": []}, {**ROLES, "writers": "claude"}, {**ROLES, "language": 7},

@@ -99,16 +99,19 @@ class Settings(helpers.TestCase):
                          [("cli", "antigravity"), ("cli", "codex"), ("command", "custom"), ("api", "api"),
                           ("api", "api"), ("api", "api")])
         self.assertEqual(settings.advisers[3].to_dict(), {
-            "mode": "api", "agent": "api", "model": "deepseek/deepseek-flash", "effort": "", "command": "",
-            "api_base": "https://api.deepseek.com", "api_key_env": "DEEPSEEK_API_KEY"})
+            "mode": "api", "name": "", "role_prompt": "", "agent": "api", "model": "deepseek/deepseek-flash",
+            "effort": "", "command": "", "api_base": "https://api.deepseek.com", "api_key_env": "DEEPSEEK_API_KEY"})
 
     def test_a_row_reaches_its_ai_in_one_way_only(self):
         https = "https://api.example.com/v1"
         for table, row, part in (
                 ("writers", {"agent": "claude"}, "writers[1].model is missing"),
-                ("writers", {"api_base": https, "model": "m"}, "writers[1]: a writer has to change files"),
-                ("writers", {"agent": "api", "model": "m"}, "writers[1]: a writer has to change files"),
-                ("writers", {"command": "w", "api_key_env": "A_KEY"}, "writers[1]: a writer has to change files"),
+                ("writers", {"agent": "api", "model": "m"}, 'writers[1].agent "api" needs api_base'),
+                ("writers", {"command": "w", "api_key_env": "A_KEY"}, "only goes with api_base"),
+                ("writers", {"command": "w", "api_base": https, "model": "m"}, "both command and api_base"),
+                ("writers", {"agent": "claude", "model": "m", "api_base": https}, "writers[1]: agent names a tool"),
+                ("writers", {"api_base": https}, "writers[1].model is missing"),
+                ("writers", {"api_base": "http://api.example.com/v1", "model": "m"}, "must start with https://"),
                 ("advisers", {"command": "c", "api_base": https, "model": "m"}, "both command and api_base"),
                 ("advisers", {"agent": "codex", "model": "m", "api_key_env": "A_KEY"}, "only goes with api_base"),
                 ("advisers", {"agent": "api", "model": "m"}, 'advisers[1].agent "api" needs api_base'),
