@@ -271,20 +271,23 @@ SCENARIOS = {
 }
 
 
-def at_once(windows, told):
-    """(cuts, scenes) that run side by side; `told` is VETO_TEST_OUTER_PARALLEL. Each of them starts programs of
-    its own, which is slow on Windows: there two at a time, or one where tests/run.py says that other test files
-    run beside this one. Elsewhere a cut for each processor, and every scene."""
+def at_once(windows, processors):
+    """(cuts, scenes) that run side by side. Each of them starts programs of its own, which is slow on Windows:
+    there four at a time, or one for each processor where there are fewer, also when tests/run.py runs other test
+    files beside this one (one at a time, the cuts alone took about as long as CI allows for all the tests).
+    Elsewhere a cut for each processor, and every scene."""
     if not windows:
-        return os.cpu_count(), len(SCENARIOS)
-    return (1, 1) if told == "1" else (2, 2)
+        return processors, len(SCENARIOS)
+    cuts = min(4, processors or 4)
+    return cuts, cuts
 
 
 class AtOnce(unittest.TestCase):
-    def test_on_windows_the_cuts_and_the_scenes_take_turns(self):
-        self.assertEqual(at_once(True, "1"), (1, 1))
-        self.assertEqual(at_once(True, None), (2, 2))
-        self.assertEqual(at_once(False, "1"), (os.cpu_count(), len(SCENARIOS)))
+    def test_on_windows_no_more_than_four_cuts_run_at_once(self):
+        self.assertEqual(at_once(True, 32), (4, 4))
+        self.assertEqual(at_once(True, 2), (2, 2))
+        self.assertEqual(at_once(True, None), (4, 4))
+        self.assertEqual(at_once(False, 32), (32, len(SCENARIOS)))
 
 
 class PowerCut(unittest.TestCase):
@@ -306,7 +309,7 @@ class PowerCut(unittest.TestCase):
         path.start()
         cls.addClassCleanup(path.stop)
         env = dict(os.environ)
-        cuts, scenes = at_once(helpers.WINDOWS, os.environ.get("VETO_TEST_OUTER_PARALLEL"))
+        cuts, scenes = at_once(helpers.WINDOWS, os.cpu_count())
         pool = ThreadPoolExecutor(max_workers=cuts)
         drivers = ThreadPoolExecutor(max_workers=scenes)
         cls.addClassCleanup(pool.shutdown)

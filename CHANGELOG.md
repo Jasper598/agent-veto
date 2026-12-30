@@ -26,7 +26,7 @@ Every AI gets a name and a job, writers can work over an API, and everyday merge
 
 - `veto status` shows the lead and the rules that are on, and follows the switches.
 - A version name of more than 120 characters is refused with a clear message.
-- On Windows the tests run at most four files at once and the power-cut tests take turns, so that they no
+- On Windows the tests run at most four files at once and at most four power cuts at once, so that they no
   longer starve each other on GitHub's computers.
 
 ## [0.5.0] - 2026-12-29

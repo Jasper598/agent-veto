@@ -8,8 +8,7 @@
 On Windows no more than four files run at once, or one for each processor where there are fewer: starting a
 program is slow there, and many started at once only get in each other's way, as on the four processors of
 GitHub's computers. A computer with more of them can be told to run more with --jobs. The longest start first,
-and each file is told in VETO_TEST_OUTER_PARALLEL that others run beside it, so that it starts fewer programs of
-its own.
+and each file is told in VETO_TEST_OUTER_PARALLEL that others run beside it.
 """
 
 import argparse
