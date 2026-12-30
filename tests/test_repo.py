@@ -424,6 +424,64 @@ class Runner(helpers.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(alone.stdout, "' '\n", alone.stderr)
 
+    def test_fast_leaves_out_the_slow_files_unless_they_are_named(self):
+        runner = self.folder / "run.py"
+        shutil.copy(Path(__file__).with_name("run.py"), runner)
+        passes = "import unittest\n\n\nclass Some(unittest.TestCase):\n    def test_one(self):\n        pass\n"
+        quick, slow = self.folder / "test_quick.py", self.folder / "test_power_cut.py"  # one that run.py names
+        quick.write_text(passes, encoding="utf-8")
+        slow.write_text(passes.replace("pass", "self.fail('slow')"), encoding="utf-8")
+        done = self.run_tests(runner, "--fast")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("ok   test_quick (1 run)\n--fast left out 1 slow file(s): without it every test runs\n"
+                      "1 tests run, 0 skipped, 0 file(s) failed\n", done.stdout)
+        self.assertNotIn("test_power_cut", done.stdout)
+        done = self.run_tests(runner, "--fast", "test_power_cut.py")  # named, it runs
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("FAIL test_power_cut (1 run)", done.stdout)
+        self.assertNotIn("left out", done.stdout)
+        quick.write_text(passes.replace("pass", "self.fail('broken')"), encoding="utf-8")
+        done = self.run_tests(runner, "--fast")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("FAIL test_quick (1 run)", done.stdout)
+        quick.unlink()  # nothing but slow files: no test ran
+        done = self.run_tests(runner, "--fast")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("FAIL no test ran\n0 tests run, 0 skipped, 0 file(s) failed\n", done.stdout)
+
+    def test_the_slow_files_that_it_names_are_there(self):
+        import run
+
+        self.assertEqual(len(run.SLOW), len(set(run.SLOW)))
+        self.assertLessEqual(set(run.SLOW), {path.stem for path in Path(__file__).parent.glob("test_*.py")})
+
+    def test_on_windows_no_more_than_four_files_run_at_once_and_each_is_told(self):
+        import run
+
+        told = {"VETO_TEST_OUTER_PARALLEL": "1"}
+        self.assertEqual(run.side_by_side(33, True, 16), (4, told))
+        self.assertEqual(run.side_by_side(33, True, 2), (2, told))
+        self.assertEqual(run.side_by_side(33, True, None), (4, told))
+        self.assertEqual(run.side_by_side(1, True, 16), (4, {}))  # a file alone has nobody beside it
+        self.assertEqual(run.side_by_side(33, False, 16), (33, {}))
+        self.assertEqual(run.side_by_side(33, True, 32, 16), (16, told))  # --jobs
+        self.assertEqual(run.side_by_side(33, True, 32, 1), (1, {}))
+        self.assertEqual(run.side_by_side(33, False, 32, 3), (3, {}))
+        runner = self.folder / "run.py"  # and the files get what they are told
+        shutil.copy(Path(__file__).with_name("run.py"), runner)
+        check = ("import os, unittest\n\n\nclass Told(unittest.TestCase):\n    def test_told(self):\n"
+                 "        self.assertEqual(os.environ.get('VETO_TEST_OUTER_PARALLEL'), %r)\n"
+                 % ("1" if helpers.WINDOWS else None))
+        for name in ("test_first.py", "test_second.py"):
+            (self.folder / name).write_text(check, encoding="utf-8")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("VETO_TEST_OUTER_PARALLEL", None)  # as this test may have been told itself
+            done = self.run_tests(runner)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        done = self.run_tests(runner, "--jobs", "0")
+        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+        self.assertIn("--jobs needs a number from 1", done.stderr)
+
     def test_a_git_that_cannot_be_run_stops_it(self):
         if helpers.WINDOWS:
             self.refused("not a program\n", 0o755)  # named git.exe

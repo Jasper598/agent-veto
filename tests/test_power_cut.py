@@ -3,7 +3,7 @@ end of safe mode. A cut never leads into safe mode: run again, the command would
 
 Every scene is made once. For each change that a command makes there is a copy of the scene, in
 which the power goes right after that change; the command is run again, and what is then there is
-compared with what a run that was never cut leaves. All copies run side by side.
+compared with what a run that was never cut leaves. The copies run side by side, fewer of them on Windows.
 """
 
 import collections
@@ -271,8 +271,27 @@ SCENARIOS = {
 }
 
 
+def at_once(windows, processors):
+    """(cuts, scenes) that run side by side. Each of them starts programs of its own, which is slow on Windows:
+    there four at a time, or one for each processor where there are fewer, also when tests/run.py runs other test
+    files beside this one (one at a time, the cuts alone took about as long as CI allows for all the tests).
+    Elsewhere a cut for each processor, and every scene."""
+    if not windows:
+        return processors, len(SCENARIOS)
+    cuts = min(4, processors or 4)
+    return cuts, cuts
+
+
+class AtOnce(unittest.TestCase):
+    def test_on_windows_no_more_than_four_cuts_run_at_once(self):
+        self.assertEqual(at_once(True, 32), (4, 4))
+        self.assertEqual(at_once(True, 2), (2, 2))
+        self.assertEqual(at_once(True, None), (4, 4))
+        self.assertEqual(at_once(False, 32), (32, len(SCENARIOS)))
+
+
 class PowerCut(unittest.TestCase):
-    """All scenarios start at once, in setUpClass; each test looks at one of them."""
+    """setUpClass hands every scenario out, as many at once as at_once() says; each test looks at one of them."""
 
     @classmethod
     def setUpClass(cls):
@@ -290,8 +309,9 @@ class PowerCut(unittest.TestCase):
         path.start()
         cls.addClassCleanup(path.stop)
         env = dict(os.environ)
-        pool = ThreadPoolExecutor(max_workers=os.cpu_count())
-        drivers = ThreadPoolExecutor(max_workers=len(SCENARIOS))
+        cuts, scenes = at_once(helpers.WINDOWS, os.cpu_count())
+        pool = ThreadPoolExecutor(max_workers=cuts)
+        drivers = ThreadPoolExecutor(max_workers=scenes)
         cls.addClassCleanup(pool.shutdown)
         cls.addClassCleanup(drivers.shutdown)
         cls.results = {}

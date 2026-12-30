@@ -49,7 +49,8 @@ HARMLESS = ["AKIA is how they start", "-----BEGIN CERTIFICATE-----", "-----BEGIN
 class Leaks(helpers.TestCase):
     def setUp(self):
         super().setUp()
-        self.project_ = self.project({"a.txt": "one\ntwo\n"})
+        # Without the door: leaks only reads commits, and the hook would run at each one (a second on Windows).
+        self.project_ = self.project({"a.txt": "one\ntwo\n"}, door=False)
         self.old = self.project_.rev()
 
     def find(self, new="login", allowed=(), old=None):

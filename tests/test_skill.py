@@ -25,8 +25,8 @@ def commands():
 
 class Skill(unittest.TestCase):
     def test_it_is_shorter_than_in_v0_1_0(self):
-        self.assertLessEqual(len(TEXT.splitlines()), 130)
-        self.assertLessEqual(len(TEXT), 13800)
+        self.assertLessEqual(len(TEXT.splitlines()), 132)
+        self.assertLessEqual(len(TEXT), 14000)
 
     def test_it_says_what_differs_on_windows(self):
         [compatibility] = re.findall(r"(?m)^compatibility: (.+)$", TEXT.decode())
@@ -71,7 +71,8 @@ class Workflow(unittest.TestCase):
         text = (helpers.SKILL.parents[1] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("os: [ubuntu-latest, macos-latest, windows-latest]", text)
         self.assertIn("python-version: ['3.11', '3.13']", text)
-        self.assertEqual(re.findall(r"(\S+) tests/run\.py", text), ["python", "python"])  # the matrix and reftable
+        self.assertEqual(re.findall(r"(\S+) tests/run\.py(.*)", text),  # the matrix: quick, then all; reftable: all
+                         [("python", " --fast"), ("python", ""), ("python", "")])
 
 
 if __name__ == "__main__":

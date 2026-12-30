@@ -17,8 +17,9 @@ jobs:
   test:
     name: ${{ matrix.os }}, Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    # All tests take about 15 minutes on a fast Windows computer and longer on a hosted runner.
-    timeout-minutes: 45
+    # On Windows four test files run at once. All tests took about 47 minutes on four processors of a fast computer,
+    # the quick check before them comes on top, and a hosted runner may be slower still.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +38,8 @@ jobs:
           python -V
           git --version
           python -c "import platform; print(platform.platform())"
+      # The quick check first, so that it is known to work on all three systems.
+      - run: python tests/run.py --fast
       - run: python tests/run.py
 
   reftable:

@@ -25,7 +25,8 @@ from unittest import mock
 import helpers
 import veto
 import vetolib
-from stand_ins import quiet
+from stand_ins import only_these_clis, quiet
+from test_agents import Provider, completion
 from vetolib import agents, config, leaks
 from vetolib.repo import Repo
 from vetolib.state import State
@@ -189,6 +190,14 @@ def refusal(args):
     return None
 
 
+def untranslated(value):
+    """`value`, what a TOML block holds, without the words that each language says in its own way."""
+    if isinstance(value, dict):
+        return {key: "…" if key in ("name", "role_prompt", "text", "language") else untranslated(item)
+                for key, item in value.items()}
+    return [untranslated(item) for item in value] if isinstance(value, list) else value
+
+
 def subcommands():
     """{command: its options}, from the parser of veto.py."""
     with mock.patch.object(argparse.ArgumentParser, "parse_args", lambda parser, *args: parser):
@@ -298,16 +307,18 @@ class Readmes(helpers.TestCase):
     def test_the_writers_and_advisers_shown_for_an_existing_project_work_there(self):
         kept = 'base = "main"\ntest = ["make test"]\ntest_minutes = 10\nlanguage = "English"\n'
         shown = {name: [block.text for block in blocks(name) if block.language == "toml"] for name in READMES}
-        self.assertEqual(*([tomllib.loads(text) for text in shown[name]] for name in READMES))
+        self.assertEqual(*([untranslated(tomllib.loads(text)) for text in shown[name]] for name in READMES))
         templates = {(base, variable) for _, _, base, variable, _ in agents.TEMPLATES}  # what veto panel offers
         for name in READMES:
             modes, one_company = set(), []
             for number, tables in enumerate(shown[name], 1):
                 with self.subTest(name, block=number):
                     project = self.project(door=False)
-                    project.write(config.PATH, kept + tables)  # the project's own settings stay
+                    whole = "base" in tomllib.loads(tables)  # a whole file, with tests of its own
+                    project.write(config.PATH, tables if whole else kept + tables)  # the project's own settings stay
                     settings = config.load(project.repo())
-                    self.assertEqual(settings.test, ["make test"])
+                    if not whole:
+                        self.assertEqual(settings.test, ["make test"])
                     rows = settings.writers + settings.advisers
                     modes |= {row.mode for row in rows}
                     self.assertLessEqual({(row.api_base, row.api_key_env) for row in rows if row.mode == "api"},
@@ -316,6 +327,52 @@ class Readmes(helpers.TestCase):
                         one_company.append({row.agent for row in rows})
             self.assertEqual(modes, {"cli", "command", "api"}, name)  # every way of reaching an AI is shown
             self.assertEqual(one_company, [{"claude"}, {"codex"}], name)  # for one subscription only
+
+    def test_the_setup_for_api_keys_alone_is_complete_and_its_commands_work(self):
+        """The config and the commands that the READMEs give to someone with no AI coding tool, run as they are,
+        but for the addresses, which are a server here, and the test commands."""
+        only_these_clis(self)  # git and what the hook needs: no claude, codex or other AI tool
+        for name in READMES:
+            with self.subTest(name):
+                [settings_shown] = [block.text for block in blocks(name)
+                                    if block.language == "toml" and "base" in tomllib.loads(block.text)]
+                [commands] = [block.text for block in blocks(name)
+                              if block.language == "bash" and "veto write " in block.text]
+                changes = [{"action": "write", "path": "calc.py",
+                            "content": "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"}]
+                server = Provider(self, (200, {}, completion("Looks fine.\n")), (200, {}, completion(json.dumps(
+                    {"commit_title": "Add sub()", "changes": changes}))))
+                project = self.project({"calc.py": "def add(a, b):\n    return a + b\n"}, door=False)
+                written, found = re.subn(r'"https://(?:api\.deepseek\.com|open\.bigmodel\.cn/api/paas/v4)"',
+                                         '"%s"' % server.base, settings_shown)
+                self.assertEqual(found, 3)  # the lead, the writer and the adviser
+                runs = helpers.present("calc.py")
+                for setting in ("test", "fast_test"):
+                    written, found = re.subn(r"(?m)^%s = .*$" % setting,
+                                             lambda line: "%s = %s" % (setting, json.dumps([runs])), written)
+                    self.assertEqual(found, 1)
+                project.write(config.PATH, written)
+                project.write(".shared_agent/plans/v0.1.0.md", "Add sub().\n")
+                project.write(".shared_agent/tasks/subtract.md", "Add sub(a, b) to calc.py.\n")
+
+                settings = config.load(project.repo())
+                self.assertEqual({row.agent for row in settings.writers + settings.advisers}, {"api"})
+                self.assertEqual([row.mode for row in (settings.lead, *settings.writers, *settings.advisers)],
+                                 ["api"] * 3)
+                self.assertTrue(settings.test and settings.fast_test and settings.rules)
+
+                with mock.patch.dict(os.environ, DEEPSEEK_API_KEY="made-up-one", ZHIPUAI_API_KEY="made-up-two"):
+                    for variable in [name for name in os.environ if name.startswith(NOT_OF_THIS_SESSION)]:
+                        del os.environ[variable]  # no Orca of the session that runs the tests
+                    for line in shell_lines(commands):
+                        for args in calls(line):
+                            done = project.veto(*args)
+                            self.assertEqual(done.returncode, 0, "%s\n%s%s" % (args, done.stdout, done.stderr))
+                self.assertIn("def sub(a, b):", project.git("show", "main:calc.py"))
+                self.assertEqual([entry["test_tier"] for entry in project.state().entries()
+                                  if entry["kind"] == "in"], ["fast"])
+                asked = [request["body"]["model"] for request in server.requests]
+                self.assertEqual(asked, ["glm-5.4", "deepseek-v4-pro"])
 
     def test_all_ten_known_limitations_are_there(self):
         for name, heading in zip(READMES, ("## Known limitations", "## 已知限制")):

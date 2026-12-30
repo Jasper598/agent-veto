@@ -23,7 +23,7 @@ agent-veto 由三样东西组成：给负责人 AI 看的说明书（技能）�
 
 ## 最省事的装法和用法：对 AI 说一句话
 
-**需要：** Git 2.29+、Python 3.11+（不用装任何别的包）、Windows / macOS / Linux（Windows 上用 Git for Windows，不用装 WSL），再加至少一个能写代码的 AI 工具（装好并登录）：Claude Code（`claude`）、Codex（`codex`）、OpenCode（`opencode`），或 Orca 里开启的任意 AI。不在 Orca 里又想用别的工具，可以[在设置里写它的命令行](#手头有什么-ai-就用什么)。
+**需要：** Git 2.29+、Python 3.11+（不用装任何别的包）、Windows / macOS / Linux（Windows 上用 Git for Windows，不用装 WSL），再加至少一个能写代码的 AI 工具（装好并登录）：Claude Code（`claude`）、Codex（`codex`）、OpenCode（`opencode`），或 Orca 里开启的任意 AI。不在 Orca 里又想用别的工具，可以[在设置里写它的命令行](#手头有什么-ai-就用什么)。一个编程工具都不想装？[有 API 密钥就够了](#没装编程工具有-api-密钥就够了)。
 
 ### 方法一（首推）：在 Orca 里用，体验最完整，一条命令都不用敲
 
@@ -73,10 +73,27 @@ Antigravity 是 $HOME/.gemini/config/skills/agent-veto），
 对你的 AI 说一句 **“打开 agent-veto 看板”**，或者在下载的本仓库里运行：macOS 和 Linux 上用 `python3 skills/agent-veto/scripts/veto.py -C "/path/to/your project" panel`，[Windows 上](#windows-上怎么用)用 `python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel`。浏览器里会打开一个页面，只由你自己的电脑提供（`127.0.0.1`），不用装任何东西。
 
 - **一眼看清现状：** 主分支锁好没有、哪个版本开着、谁在排队、哪些分支被退回（连测试输出的末尾一起）、下一步做什么。安全模式或设置文件写坏了也照样打开，并告诉你哪里出了问题。
-- **点几下换 AI：** 挑选、调顺序或手填谁写代码、谁提意见。它列出你电脑上装好的工具，还备有 DeepSeek、智谱 GLM、千问、Kimi、OpenRouter 和本机 Ollama 的现成模板，并标明对应的密钥设没设好（从不显示密钥本身）。保存时只改写代码的、提意见的和意见语言：测试命令和门锁的其他设置原样保留（文件里的注释不保留）。下一个写代码任务就按新选择派。
+- **组一支队伍。** 三类角色，名字随你起：**总负责人（Lead Coordinator）**拆计划、派活、把关，不写代码；**写手（Writers）**写代码；**独立顾问（Advisers）**给第二意见。各写两句擅长什么、该盯什么：veto 会把它和任务、审阅材料一起发过去，负责人的那份由 `veto status` 显示给它看。
+- **下拉菜单点选。** 工具、模型、强度都是下拉列表，列出你电脑和 Orca 里找到的，还备有 DeepSeek、智谱 GLM、千问、Kimi、OpenRouter 和本机 Ollama 的现成模板；列表里没有的可以手填。页面标明密钥设没设好（从不显示密钥本身）。
+- **接口写手。** 写手可以只是一把 API 密钥：`veto write` 把任务和你指定的文件发给它，检查它的回答，再提交到它自己的分支上。
+- **项目规矩墙。** 一键开关内置流程（看计划、看代码、合入时跑快测、纯文档免测），随手添加、删除你自己的规矩，例如“没经同意不加依赖”，可指定给写手、顾问或全部角色。测试命令只能看、不能改，点错了也关不掉测试。
 - **拍板仍在聊天里。** 页面上没有开工、放行未测改动或打版本标签的按钮，在浏览器里点错也绕不过门锁。
 
+保存会把队伍、意见语言、开关和规矩写进 `.shared_agent/config.toml`；测试命令和门锁的其他设置原样保留，但你在文件里手写的注释不保留。之后的任务和审阅按新设置来。
+
 看完在它的终端里按 `Ctrl+C`，或让 AI 关掉它。`--no-open` 不自动开浏览器，`--port` 指定端口。
+
+## 日常快测，发版全测
+
+完整测试可能很慢，每个小改动都跑一遍太耗时间。两个设置让日常合入快起来，发版照样全量把关：
+
+- **`fast_test`：** 一条更快的命令，比如只跑单元测试。`veto merge` 就跑 `setup` 和 `fast_test`，不跑完整的 `test`。
+- **`skip_tests_for_docs`：** 默认关闭，要你自己打开。只改文档（`*.md`、`docs/**`、`LICENSE`、`.gitignore`，或你在 `docs_globs` 里写的）就不跑测试直接进门。代码、脚本、配置文件，以及 `SKILL.md`、`CLAUDE.md` 这类给 AI 的指令，从不算文档。
+
+不管改动是怎么进来的，`veto release` 打标签之前都会对 `main` 跑完整的 `test`，除非这个 `main` 已经通过过它。`veto merge` 会说明每个改动跑的是哪种测试，veto 也记在账上。
+
+> [!IMPORTANT]
+> 如果一合进 `main` 就直接上线（网站或服务从 `main` 部署），请让每次合入都跑完整测试：不要写 `fast_test`，或设 `use_fast_test_on_merge = false`，并保持 `skip_tests_for_docs` 关闭。对这种项目，合入就是发版。
 
 ## 手头有什么 AI 就用什么
 
@@ -93,7 +110,7 @@ Antigravity 是 $HOME/.gemini/config/skills/agent-veto），
 
 提意见时两者的区别：OpenCode 能打开项目里任何文件，包括这次没改的；直连接口打不开文件，只收到计划，看代码时再附上本版的代码改动（太大会截断）。
 
-在[看板](#可视化看板veto-panel)里选，或者自己写 `.shared_agent/config.toml`：只改 `[[writers]]` 和 `[[advisers]]` 这几张表，`base`、`setup`、`test` 原样保留。每张表写一种接法：`agent` 加 `model`，或 `command`，或 `api_base` 加 `model` 和 `api_key_env`。写代码用第一张 writer 表；提意见按 adviser 表的顺序问。模型名会变，用你账号里有的。
+在[看板](#可视化看板veto-panel)里选，或者自己写 `.shared_agent/config.toml`：只改 `[[writers]]` 和 `[[advisers]]` 这几张表，`base`、`setup`、`test` 原样保留。每张表写一种接法：`agent` 加 `model`，或 `command`，或 `api_base` 加 `model` 和 `api_key_env`。表里还可以写 `name` 和 `role_prompt`，veto 会转告对方。负责人默认用第一张 writer 表，别的写手更合适时就换它（`veto write --writer <编号或名字>` 指定）；提意见按 adviser 表的顺序问。模型名会变，用你账号里有的。
 
 **DeepSeek：** OpenCode 写代码，DeepSeek 接口提意见。先在 OpenCode 里接一次 DeepSeek（`opencode auth login`），再把密钥放进环境变量 `DEEPSEEK_API_KEY` 供接口用。
 
@@ -127,7 +144,7 @@ api_base = "https://open.bigmodel.cn/api/paas/v4"
 api_key_env = "ZHIPUAI_API_KEY"
 ```
 
-**你自己的命令行，** 本机模型（Ollama）当备用。把 `my-agent` 换成你自己的命令。提意见的命令在项目的临时副本里、用你的权限运行：从标准输入读问题，把回答打印出来（或写进 `$VETO_OUTPUT_FILE` 指的文件，[Windows 上](#windows-上怎么用)写作 `%VETO_OUTPUT_FILE%`）。问题是 UTF-8 编码，回答也要用 UTF-8。写代码的命令由负责人 AI 在写代码的工作区里运行，任务从标准输入给它。用命令或接口提意见的，在 Orca 里也由你的电脑直接问。
+**你自己的命令行，** 本机模型（Ollama）当备用。把 `my-agent` 换成你自己的命令。提意见的命令在项目的临时副本里、用你的权限运行：从标准输入读问题，把回答打印出来（或写进 `$VETO_OUTPUT_FILE` 指的文件，[Windows 上](#windows-上怎么用)写作 `%VETO_OUTPUT_FILE%`）。问题是 UTF-8 编码，回答也要用 UTF-8。写代码的命令由 `veto write` 在它自己的工作区里运行，任务从标准输入给它，改动也在那里提交。命令和接口这两种接法，在 Orca 里也由你的电脑直接问。
 
 ```toml
 [[writers]]
@@ -141,6 +158,66 @@ agent = "api"
 model = "qwen3-coder"
 api_base = "http://127.0.0.1:11434/v1"
 ```
+
+### 没装编程工具？有 API 密钥就够了
+
+写手和顾问都可以走接口，所以只要有 API 密钥就够了。把下面的内容存成项目里的 `.shared_agent/config.toml`（测试命令换成你项目的），设好 `DEEPSEEK_API_KEY` 和 `ZHIPUAI_API_KEY`（[Windows 上](#windows-上怎么用)见下文）：
+
+```toml
+base = "main"                        # veto 要锁的分支
+test = ["npm test"]                  # 完整测试：veto release 一定跑它
+fast_test = ["npm run test:unit"]    # 每次合入跑的快测（删掉这行就每次都跑 test）
+test_minutes = 10
+language = "Simplified Chinese"
+
+[lead]                               # 谁当负责人：veto status 会显示给接手的人
+name = "总负责人"
+model = "deepseek-v4-pro"
+api_base = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+role_prompt = "把活拆成小任务，用简短的大白话汇报。"
+
+[[writers]]
+name = "主力写手"
+agent = "api"
+model = "deepseek-v4-pro"
+api_base = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+role_prompt = "只做任务需要的最小改动，并补上测试。"
+
+[[advisers]]
+name = "第二意见"
+agent = "api"
+model = "glm-5.4"
+api_base = "https://open.bigmodel.cn/api/paas/v4"
+api_key_env = "ZHIPUAI_API_KEY"
+role_prompt = "找 bug、缺的测试和有风险的地方。"
+
+[policy]
+skip_tests_for_docs = false          # true：只改文档时不跑测试就进门
+use_fast_test_on_merge = true        # veto merge 跑 fast_test，veto release 跑 test
+require_plan_look = true
+require_code_look = true
+
+[[rules]]
+text = "没经主人同意，不引入第三方依赖。"
+
+[[rules]]
+text = "代码注释用中文写。"
+scope = "writers"
+```
+
+然后自己运行 veto，或者让任何一个聊天 AI 替你运行。先把这一版的计划写在 `.shared_agent/plans/v0.1.0.md`，每个写手的任务单独写一个文件，例如 `.shared_agent/tasks/subtract.md`：
+
+```bash
+veto init --yes                      # 保留你的 config.toml，锁好 main
+veto look plan v0.1.0                # 顾问先看计划
+veto start v0.1.0 --said "可以，开工 v0.1.0"
+veto write subtract --task-file .shared_agent/tasks/subtract.md --file calc.py
+veto merge subtract
+```
+
+接口写手打不开文件：它只收到任务、项目的文件清单，以及你用 `--file` 指定的文件。veto 先检查它的整份回答，再动手写文件；`veto merge` 照常测试这份改动。
 
 ## 只买了一家会员就够了
 
@@ -188,7 +265,7 @@ effort = "high"
 - **提意见的命令要用 UTF-8 回答**，否则中文会变成乱码。Python 脚本用 `python -X utf8 review.py` 运行；PowerShell 脚本用 `Get-Content -Raw -Encoding UTF8 -LiteralPath $env:VETO_PROMPT_FILE` 读问题，用 `[IO.File]::WriteAllText($env:VETO_OUTPUT_FILE, $answer, [Text.UTF8Encoding]::new($false))` 写回答。
 - **从 WSL 或 Linux 搬过来的项目**保留原来的设置：`.shared_agent/config.toml` 的 `setup` 或 `test` 里写着 `python3` 的，改成 `python`。
 
-**提意见接口的 API 密钥：** PowerShell 里用 `$env:DEEPSEEK_API_KEY = "..."`，CMD 里用 `set "DEEPSEEK_API_KEY=..."`，只在当前窗口有效。`setx DEEPSEEK_API_KEY "..."` 对以后新开的窗口一直有效：新开一个终端，并重启你的 AI 工具或 Orca。
+**写手和顾问接口的 API 密钥：** PowerShell 里用 `$env:DEEPSEEK_API_KEY = "..."`，CMD 里用 `set "DEEPSEEK_API_KEY=..."`，只在当前窗口有效。`setx DEEPSEEK_API_KEY "..."` 对以后新开的窗口一直有效：新开一个终端，并重启你的 AI 工具或 Orca。
 
 ### 在 PowerShell 里手工安装
 
@@ -644,10 +721,15 @@ veto release v0.2.0 --item 13
 |--------|------|
 | `base` | 门要保护的分支 |
 | `setup` | 在全新检出里先运行的命令，例如 `["npm ci"]`（可省） |
-| `test` | 完整测试命令；写 `[]` 时，每一次进门都记为“没测过” |
-| `test_minutes` | 一次完整测试的时间上限（分钟） |
+| `test` | 完整测试命令，发版一定要过它；写 `[]` 时，每一次进门都记为“没测过” |
+| `fast_test` | `veto merge` 用来代替 `test` 的快测命令（可省，只能和 `test` 一起写）；见[日常快测，发版全测](#日常快测发版全测) |
+| `test_minutes` | 一次测试的时间上限（分钟） |
 | `language` | 提意见用什么语言写 |
-| `writers`、`advisers` | 一张或几张表，每张写一种接法：`agent` 加 `model`，或 `command`，或 `api_base`、`model`、`api_key_env`；`effort` 可省。负责人用第一个 writer，adviser 按顺序换。见[手头有什么 AI 就用什么](#手头有什么-ai-就用什么) |
+| `writers`、`advisers` | 一张或几张表，每张写一种接法：`agent` 加 `model`，或 `command`，或 `api_base`、`model`、`api_key_env`；`effort`、`name`、`role_prompt` 可省。负责人默认用第一个 writer（别的更合适就换），adviser 按顺序换。见[手头有什么 AI 就用什么](#手头有什么-ai-就用什么) |
+| `[lead]` | 谁当负责人：`veto status` 把它的 `name` 和 `role_prompt` 显示给接手的人（可省） |
+| `[policy]` | 流程开关，每项都可省：`skip_tests_for_docs`（默认 `false`）、`use_fast_test_on_merge`、`require_plan_look`、`require_code_look`（默认 `true`） |
+| `[[rules]]` | 项目规矩：`text`、`scope`（`all`、`writers` 或 `advisers`）和 `enabled`；会告诉写手和顾问，`veto status` 也显示（可省） |
+| `docs_globs` | `skip_tests_for_docs` 认哪些文件是文档（可省；默认 `*.md`、`docs/**`、`LICENSE`、`LICENSE.*`、`.gitignore`） |
 | `secrets_ok` | 允许放假密钥的测试文件（可省） |
 | `generated` | 看代码时跳过的文件（可省） |
 
@@ -660,17 +742,17 @@ veto release v0.2.0 --item 13
 | 命令 | 作用 |
 |------|------|
 | `veto status` | 门锁好没有、哪个版本开着、谁在排队、谁被退回、要收哪些提意见的工作区、下一步做什么。不跑测试 |
-| `veto panel [--port <n>] [--no-open]` | 在本机（`127.0.0.1`）打开看板：查看项目（安全模式里也行），挑选写代码和提意见的 AI。`Ctrl+C` 关闭；`--no-open` 不自动开浏览器 |
+| `veto panel [--port <n>] [--no-open]` | 在本机（`127.0.0.1`）打开看板：查看项目（安全模式里也行），设置总负责人、写手、顾问和项目规矩。`Ctrl+C` 关闭；`--no-open` 不自动开浏览器 |
 | `veto init` | 列出安装会改什么；什么都不改 |
 | `veto init --yes` | 安装；更新 veto 以后也跑它。在安全模式里要加 `--said '<原话>'` 或 `--item <编号>` 才能退出 |
 | `veto write <分支> --task-file <路径> [--file <相对路径>]... [--writer <编号或名字>]` | 让接口或 `command` 写手在单独的工作区里、在 `<分支>` 上做一个任务；`--file` 把那个文件一起发过去。需要有开着的版本 |
-| `veto merge <分支> ...` | 查密码、合成一批测试，过的进门，没过的退回。不写分支就处理排队的。需要有开着的版本 |
+| `veto merge <分支> ...` | 查密码、合成一批测试（写了 `fast_test` 就跑快测），过的进门，没过的退回。不写分支就处理排队的。需要有开着的版本 |
 | `veto allow [<分支>] --said '<原话>'` | 主人发话，不测放进一样东西（也可用 `--item <编号>`） |
 | `veto allow --outside --said '<原话>'` | 认领从门外进了主分支的提交（也可用 `--item <编号>`） |
 | `veto look plan <版本>` | 请新开的 AI 看计划。`--next` 换下一个；`--adviser <编号或名字>` 指定一个；`--name '<名字>'` 是 Orca 里显示的名字 |
 | `veto look code <版本>` | 请新开的 AI 看代码。还可以用 `--feature '<功能>=<分支>,<分支>'`，每个功能写一次 |
 | `veto start <版本> --said '<原话>'` | 主人点头开工（或 `--item <编号>`）。`--no-look` 跳过看计划 |
-| `veto release <版本>` | 列出这一版的底细；主分支没测过就先测。`--no-look` 跳过看代码 |
+| `veto release <版本>` | 列出这一版的底细；主分支没通过过完整的 `test` 就先跑。`--no-look` 跳过看代码 |
 | `veto release <版本> --said '<原话>'` | 主人看过单子点头后打版本标签（或 `--item <编号>`） |
 | `veto uninstall` | 列出要删什么 |
 | `veto uninstall --yes` | 卸载 |
@@ -698,7 +780,7 @@ veto release v0.2.0 --item 13
 
 ## 开发
 
-`python3 tests/run.py`（Windows 上 `python tests/run.py`）运行全部测试：用真的 Git 和真的钩子，AI 命令行工具用替身，不调用任何模型。GitHub Actions 在 Linux、macOS 和 Windows 上运行它们。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+`python3 tests/run.py`（Windows 上 `python tests/run.py`）运行全部测试：用真的 Git 和真的钩子，AI 命令行工具用替身，不调用任何模型。`python3 tests/run.py --fast` 跳过较慢的测试文件，在 Linux 和 macOS 上几秒就跑完，Windows 上要几分钟。Windows 上默认最多同时跑 4 个测试文件；处理器多的电脑可以用 `python tests/run.py --jobs 8` 同时跑 8 个。GitHub Actions 在 Linux、macOS 和 Windows 上两种都跑。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 
