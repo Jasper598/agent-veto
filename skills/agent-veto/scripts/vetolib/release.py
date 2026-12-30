@@ -1,6 +1,7 @@
 """veto release (handbook 4.4): list what a version holds, and tag it on the owner's word.
 
-Without an answer it tests the main branch, unless that very commit has been tested before, and
+Without an answer it runs the full test on the main branch, unless that very commit has passed it
+before with the commands of now (a fast test or a change of documentation only does not count), and
 prints what the owner has to see; the list is recorded as a "preview". With the owner's answer, which
 has to be newer than that list, it writes down the "release" and then makes the annotated tag, in
 that order: a tag that failed, or a cut in between, is made good by running the command again,
@@ -31,7 +32,7 @@ def run(repo, args):
                 return _tag(repo, version, released)
             _require_no_tag(repo, version, released)
             if args.item is None and args.said is None:
-                _require_ready(repo, state, version, args.no_look)
+                _require_ready(repo, state, settings, version, args.no_look)
                 _preview(repo, state, settings, version, main, args.no_look)
                 return 0
             return _release(repo, state, settings, version, main, args)
@@ -80,9 +81,10 @@ def _require_no_tag(repo, version, released):
                         "to delete or rename it, then run veto release %s again." % (version, there[:12], version))
 
 
-def _require_ready(repo, state, version, no_look):
+def _require_ready(repo, state, settings, version, no_look):
     """What both steps need: `version` is open, nothing waits to go in, and the last look at its code
-    is answered, unless no look is needed."""
+    is answered, unless the owner says that no look is needed. Without [policy] require_code_look,
+    none need have been asked for, but one that was is waited for all the same."""
     record = state.entries()
     opened = versions.open_version(record)
     if opened is None:
@@ -99,6 +101,8 @@ def _require_ready(repo, state, version, no_look):
         return
     look = versions.last_look(record, "code", version)
     if look is None:
+        if not settings.policy.require_code_look:
+            return
         raise Attention("nobody has looked at the code of %s yet. Run veto look code %s and tell the owner what "
                         "comes of it. If the owner says that no look is needed, add --no-look." % (version, version))
     missing = versions.unanswered(repo, look)
@@ -113,17 +117,19 @@ def _require_ready(repo, state, version, no_look):
 
 def _preview(repo, state, settings, version, main, no_look):
     """Test `main` if need be, print the list and record it. Call after _require_ready()."""
-    tested_at = None
+    tested_at, sig = None, None
     if settings.test:
-        tested_at = versions.tested_at(state.entries(), main) or _test(repo, state, settings, version, main)
+        sig = config.test_sig(settings)
+        tested_at = versions.tested_at(state.entries(), main, sig) or _test(repo, state, settings, version, main)
     record = state.entries()  # anew: more may have been written down while the tests ran
     shown = _shown(repo, record, version, main, tested_at)
     print(shown)
     # The same list again is not written down again: the owner's answer has to be newer than the record.
     last = versions.last_preview(record)
-    if last is None or (last["version"], last["main"], last["shown"]) != (version, main, shown):
+    if last is None or (last["version"], last["main"], last["shown"], last.get("test_sig")) != (
+            version, main, shown, sig):
         state.append("preview", version=version, main=main, tested=tested_at is not None, tested_at=tested_at,
-                     no_look=no_look, shown=shown)
+                     test_tier="full" if tested_at else "none", test_sig=sig, no_look=no_look, shown=shown)
 
 
 def _test(repo, state, settings, version, main):
@@ -144,8 +150,9 @@ def _shown(repo, record, version, main, tested_at):
     """The list for the owner. The same state of things gives the same text: no time of now is in it."""
     since_name, since_commit = versions.since(repo, record)
     lines = ["Release preview of %s: %s is at %s." % (version, repo.base, main[:12]), ""]
-    lines.append("Tests: passed on %s." % _when(tested_at) if tested_at else
+    lines.append("Tests: passed on %s. These were the full tests." % _when(tested_at) if tested_at else
                  "Tests: NOT tested, because no test command is configured.")
+    lines.append(_plan_look(repo, record, version))
     look = versions.last_look(record, "code", version)
     if look and not versions.unanswered(repo, look):
         lines.append("Code look: answered; it looked at %s." % look["main"][:12])
@@ -153,9 +160,10 @@ def _shown(repo, record, version, main, tested_at):
                           ["%s %s" % (change["commit"][:12], change["raw_title"])
                            for change in versions.came_in(repo, record, look["main"], main)])
     elif look:
-        lines.append("Code look: the latest one is not answered, so not all of this code has been looked at.")
+        lines.append("Code look: the latest one is not answered, so not all of this code has been looked at: "
+                     "skipped.")
     else:
-        lines.append("Code look: NOBODY has looked at this code.")
+        lines.append("Code look: NOBODY has looked at this code. It was skipped.")
     lines += _section("Came in without a test run since %s" % (since_name or "veto was installed"),
                       ["%s on %s, %s" % (entry["main"][:12], _when(entry["at"]), _brought(entry))
                        for entry in versions.untested(repo, record, since_commit)])
@@ -164,6 +172,16 @@ def _shown(repo, record, version, main, tested_at):
     lines += ["", "Show this to the owner. When they approve it: veto release %s --item <n> (or --said "
               "%s)" % (version, osutil.in_quotes("<their exact words>"))]
     return "\n".join(lines)
+
+
+def _plan_look(repo, record, version):
+    """The line of the list about the look at the plan."""
+    look = versions.latest_plan_look(repo, record, version)
+    if look is None:
+        return "Plan look: skipped; nobody looked at the plan."
+    if not look.answered:
+        return "Plan look: skipped; the latest one was not answered."
+    return "Plan look: answered, in %s." % look.path.relative_to(repo.root).as_posix()
 
 
 def _section(title, items):
@@ -232,11 +250,16 @@ def _release(repo, state, settings, version, main, args):
     """Record the release on the owner's answer to the last list, then tag it."""
     preview = versions.last_preview(state.entries())
     current = preview is not None and (preview["version"], preview["main"]) == (version, main)
-    no_look = bool(args.no_look or current and preview.get("no_look"))
-    _require_ready(repo, state, version, no_look)
-    if not current:
-        why = ("no list has been shown for %s since it was started" % version if preview is None else
-               "%s has moved since the list was shown" % repo.base)
+    no_look = bool(args.no_look or current and _waived(state, version, preview))
+    _require_ready(repo, state, settings, version, no_look)
+    why = None
+    if preview is None:
+        why = "no list has been shown for %s since it was started" % version
+    elif not current:
+        why = "%s has moved since the list was shown" % repo.base
+    elif _other_tests(settings, preview):
+        why = "the test or setup commands of %s have changed since the list was shown" % config.PATH
+    if why:
         _preview(repo, state, settings, version, main, no_look)
         sys.stdout.flush()  # the list first, then what to do about it
         raise Attention("%s, so nothing was released and the owner's answer was not used. Show the owner the "
@@ -254,6 +277,20 @@ def _release(repo, state, settings, version, main, args):
     released = state.append("release", version=version, main=main, owner=answer.words, answer=answer.id,
                             no_look=no_look, message="\n".join(filter(str.strip, titles)) or version)
     return _tag(repo, version, released)
+
+
+def _waived(state, version, preview):
+    """True if the --no-look of the list `preview` still holds: no look at the code was asked for since."""
+    record = state.entries()
+    return bool(preview.get("no_look")) and not versions.looks_of(record[record.index(preview) + 1:], "code", version)
+
+
+def _other_tests(settings, preview):
+    """True if the test commands of the settings are not those of the list `preview`."""
+    now = config.test_sig(settings) if settings.test else None
+    if "test_sig" in preview:
+        return preview["test_sig"] != now
+    return preview.get("tested") is not True and now is not None  # an older veto, which did not note them
 
 
 def _tag(repo, version, released):

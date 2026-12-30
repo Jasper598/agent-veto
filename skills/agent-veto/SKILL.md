@@ -20,12 +20,11 @@ Run commands as `python3 "<skill_dir>/scripts/veto.py" -C "<repository>" <comman
 | `veto status` | How things stand and what is next. Runs no tests, moves nothing |
 | `veto panel [--port <n>] [--no-open]` | Page on `127.0.0.1` with the status, also in safe mode or with broken settings; edits `writers`, `advisers`, `language`, never gate settings. Run it in the background, give the owner the link; Ctrl+C stops it |
 | `veto init`, then `veto init --yes` | Lists what installing would change, then does it. In safe mode `--yes` ends it, given `--said '<words>'` or `--item <n>` |
-| `veto look plan <version>` | Another AI looks at the plan |
-| `veto look code <version> [--feature '<name>=<branch>,<branch>']...` | Another AI looks at the code. Either look takes `--name '<title>'`; `--next` asks the next adviser what was not answered |
+| `veto look plan <version>`, `veto look code <version> [--feature '<name>=<branch>,<branch>']...` | Another AI looks; `--name '<title>'`, `--adviser <n>`. `--next` asks the next one what was not answered |
 | `veto start <version> --item <n>` or `--said '<words>'` | Opens a version on the owner's yes. `--no-look` only if the owner wants no look at the plan |
+| `veto write <branch> --task-file "<task>" [--file <path>]... [--writer <n>]` | An API or `command` writer does a task on `<branch>` |
 | `veto merge <branch> ...` | Tests branches as one batch, lets in what passes, sends back the rest. Without a branch: what waits. Needs an open version |
-| `veto allow [<branch>] --said '<words>'` or `--item <n>` | Lets in one thing without tests, on the owner's word |
-| `veto allow --outside`, with `--said` or `--item` | Claims commits that reached main from outside, on the owner's word |
+| `veto allow [<branch>]` or `veto allow --outside`, with `--said '<words>'` or `--item <n>` | On the owner's word: lets in one thing untested; `--outside` claims commits that reached main from outside |
 | `veto release <version>` | Lists for the owner what the version holds. `--no-look` if they want no look at the code |
 | `veto release <version> --item <n>` or `--said '<words>'` | Tags the version on the owner's yes to that list |
 | `veto uninstall`, then `veto uninstall --yes` | Lists what would go, then removes it. Only when the owner asks |
@@ -56,7 +55,7 @@ Before each new writer task, read the first `[[writers]]` again: `veto panel` ma
 
 - In Orca without a `command` (`agy` is `antigravity`; no effort option when `effort` is empty): `orca orchestration worker-start --environment local --worktree new-child --repo id:<repo> --name <short> --base-branch <main> --agent <agent> --model <model> --effort <effort> --spec-file "<task>" --json`, then `veto status` (it locks new workspaces that need it).
 - In Orca, `opencode` or `opencode2` with a `model` needs the workspace first: `orca worktree create --environment local --repo id:<repo> --name <short> --base-branch <main> --setup skip --json`, then `veto status`, then `orca orchestration worker-start --environment local --worktree "path:<dir>" --agent <agent> --model <model> --effort <effort> --spec-file "<task>" --json` (no creation options).
-- With a `command`, or without Orca: make a worktree and branch for the task, run `veto status`, and start the tool or `command` there with the task on standard input.
+- With a `command` or an API: `veto write`. A tool without Orca: make a worktree and branch, run `veto status`, start it there with the task on standard input.
 
 ## Advisers
 
@@ -74,7 +73,7 @@ Each `[[advisers]]` table is one of:
 - `--name` is the title in Orca's sidebar: plain words in the owner's language.
 - In Orca a tool adviser runs in the sidebar and Orca wakes you when done. Otherwise (no Orca, a `command` or an API) `veto look` waits up to an hour: run it in the background.
 - Failed, or no answer after an hour: the same `veto look` with `--next`, without `--feature`.
-- When all have answered, tell the owner every point in plain words, most serious first, none left out: what happens if it stays and what you recommend. Attach the adviser's text unchanged; the owner picks. Then remove the advisers' workspaces with the `orca worktree rm` commands of `veto status`.
+- When all have answered, tell the owner every point in plain words, most serious first, none left out: what happens if it stays and your advice. Attach the adviser's text unchanged; the owner picks. Then remove the advisers' workspaces with `veto status`'s `orca worktree rm` commands.
 
 ## Release a version
 

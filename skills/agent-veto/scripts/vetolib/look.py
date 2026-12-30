@@ -1,12 +1,14 @@
 """veto look (handbook 4.3): another AI looks at the plan or the code of a version.
 
-What an adviser gets is prompts/plan.md or code.md with every blank filled in by this script and
-nothing added, saved as .shared_agent/looks/<version>/<name>-<N>.task.md, where <name> is "plan",
-"code" or "code-<feature>". Its answer is <name>-<N>.md beside it, written to <name>-<N>.md.part
-first, so that half an answer never counts. Inside Orca every adviser that is a tool gets a workspace
-of its own in the sidebar, and veto returns once they are started. Elsewhere the CLIs run in a
-throwaway clone of the repository. An adviser with a command or api_base of its own is asked from
-here, also inside Orca; one asked over an API cannot open files, so its message carries the changes
+What an adviser gets is prompts/plan.md or code.md with every blank filled in by this script, saved as
+.shared_agent/looks/<version>/<name>-<N>.task.md, where <name> is "plan", "code" or "code-<feature>".
+Nothing is added but, before the line that says where the answer goes, a block marked "adviser-context"
+with the adviser's name and role_prompt and the project's rules for advisers, when there are any. Its
+answer is <name>-<N>.md beside it, written to <name>-<N>.md.part first, so that half an answer never
+counts. Inside Orca every adviser that is a tool gets a workspace of its own in the sidebar, and veto
+returns once they are started. Elsewhere the CLIs run in a throwaway clone of the repository. An
+adviser with a command or api_base of its own is asked from here, also inside Orca; one asked over an
+API cannot open files, so its message carries the changes
 too. What runs here runs all at the same time, and veto returns when it is done.
 
 It takes no lock and does not compare the main branch with the record, so it works at once while a
@@ -49,10 +51,9 @@ _ANSWER_TO = re.compile(re.escape(ANSWER_TO).replace("%s", ".*"))
 _BLANK = re.compile(r"\{([a-z_]+)\}")
 _NOT_IN_FILE_NAMES = '<>:"/\\|?*'  # what Windows takes in no file name
 _ASKED_PLAN = re.compile(r"^<<<PLAN ([0-9a-f]+)\n(.*?)\nPLAN \1>>>$", re.MULTILINE | re.DOTALL)
-# What belongs to the session that runs veto. Logins and settings stay: HOME, PATH, ANTHROPIC_*, XDG_*,
-# CLAUDE_CONFIG_DIR, and the CLAUDE_CODE_ variables of a token, a provider or a certificate.
-_SESSION = re.compile(r"CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AGENT_SDK_VERSION|ORCA_.*|"
-                      r"CLAUDE_CODE_(?!OAUTH_|USE_|SKIP_|CLIENT_|CERT_).*")
+# The adviser-context block at the end of a task, which --next replaces.
+_CONTEXT = re.compile(r"^--- adviser-context ([0-9a-f]+) ---\n.*^--- end adviser-context \1 ---\n\Z",
+                      re.MULTILINE | re.DOTALL)
 
 
 class Question(NamedTuple):
@@ -90,6 +91,9 @@ def run(repo, args):
     if args.feature and (what == "plan" or args.next):
         raise Attention("--feature splits a new look at the code: leave it out for the plan, and with --next, "
                         "which asks about the features of the last look again.")
+    if args.adviser is not None and args.next:
+        raise Attention("--adviser chooses whom a new look asks: leave it out with --next, which asks the adviser "
+                        "after the one that was asked last.")
     if what == "code":
         opened = versions.open_version(record)
         if opened != version:
@@ -145,10 +149,13 @@ def _asked_anew(repo, settings, record, args, version, plan, last):
             "allowed": _allowed(versions.untested(repo, record, since)),
             "files": "", "generated": ", ".join(settings.generated) or "none"})
     template = (PROMPTS / (what + ".md")).read_text(encoding="utf-8")
-    adviser = settings.advisers[0]
+    index, adviser = (0, settings.advisers[0]) if args.adviser is None else \
+        config.pick(settings.advisers, args.adviser, "adviser")
     generated = settings.generated if what == "code" else None
+    context = _context(adviser, settings.rules, "\n".join(map(str, values.values())))
     if not features:
-        return main, since, [Question(None, [], adviser, partial(_fill, template, values), generated=generated)]
+        return main, since, [Question(None, [], adviser, partial(_fill_with, template, values, context), index,
+                                      generated=generated)]
     changed = {commit["commit"]: _changed(repo, commit["commit"]) for commit in came}
     questions = []
     for feature, branches in features:
@@ -159,7 +166,8 @@ def _asked_anew(repo, settings, record, args, version, plan, last):
                                      if _feature_files(came, changed, branches, []) else
                                      "this feature changed no files")
         filled = {**values, "files": ". Look only at these files: " + listed}
-        questions.append(Question(feature, branches, adviser, partial(_fill, template, filled), 0, files, generated))
+        questions.append(Question(feature, branches, adviser, partial(_fill_with, template, filled, context), index,
+                                  files, generated))
     return main, since, questions
 
 
@@ -187,9 +195,10 @@ def _asked_again(repo, settings, record, what, version, last):
             continue
         index = _next_index(settings.advisers, part)
         files, generated = _looked_at(repo, settings, record, last, part) if what == "code" else (None, None)
-        head = _before_answer_to(repo, part["task_file"])
+        head = _CONTEXT.sub("", _before_answer_to(repo, part["task_file"]))  # the next adviser has its own role
+        context = _context(settings.advisers[index], settings.rules, head)
         questions.append(Question(part["feature"], part["branches"], settings.advisers[index],
-                                  partial(_with_answer_to, head), index, files, generated))
+                                  partial(_with_answer_to, head + context), index, files, generated))
     return last["main"], last["since"], questions
 
 
@@ -268,6 +277,25 @@ def _with_answer_to(head, answer_to):
     return head + answer_to + "\n"
 
 
+def _context(adviser, rules, material):
+    """The adviser-context block of a task: who `adviser` is to be and the rules of the project for advisers.
+    "" if there is nothing to say. Its nonce is not in `material`, which the task holds too."""
+    lines = []
+    if adviser.name or adviser.role_prompt:
+        lines += ["# Your role", *filter(None, (adviser.name, adviser.role_prompt))]
+    told = [rule.text for rule in rules if rule.enabled and rule.scope in ("all", "advisers")]
+    if told:
+        lines += ["# Rules of this project, which the work has to follow",
+                  *("- " + rule.replace("\n", "\n  ") for rule in told)]
+    if not lines:
+        return ""
+    body = "\n".join(lines)
+    nonce = secrets.token_hex(8)
+    while nonce in body or nonce in material:
+        nonce = secrets.token_hex(8)
+    return "--- adviser-context %s ---\n%s\n--- end adviser-context %s ---\n" % (nonce, body, nonce)
+
+
 # --- what is filled in
 
 
@@ -282,13 +310,25 @@ def _fill(template, values, answer_to):
     return _BLANK.sub(lambda found: values[found[1]], template)
 
 
+def _fill_with(template, values, context, answer_to):
+    """_fill(), with the adviser-context block `context` before the line that {answer_to} stands for."""
+    return _fill(template, values, context + answer_to)
+
+
 def _tests(settings, record, main):
-    """What veto knows about a test run of exactly `main`. Never "passed" unless it did."""
+    """What veto knows about a full test run of exactly `main`. Never "passed" unless it did."""
     if not settings.test:
         return "not run: this project has no test command, so nothing was tested"
-    at = versions.tested_at(record, main)
+    at = versions.tested_at(record, main, config.test_sig(settings))
     if at:
         return "passed (%s)" % at
+    ran = next((e for e in reversed(record) if e.get("kind") in ("in", "preview") and e.get("main") == main), None)
+    less = {"fast": "passed fast tests", "docs": "tests skipped for docs-only change"}.get(
+        versions.tier_of(ran) if ran else None)
+    if less:
+        return "not run: %s (full tests not run on this commit yet)" % less
+    if versions.tested_at(record, main):
+        return "not run with the test commands of now: only with others, which have changed since"
     entered = next((e for e in reversed(record) if e.get("kind") == "in" and e.get("main") == main), None)
     if entered is None:
         why = "veto has no record of a test run of it"
@@ -695,7 +735,7 @@ def _ask_here(repo, folder, settings, look, jobs, told):
     Returns:
         [(part, why)] of the parts that got no answer. Every process they started is stopped.
     """
-    env = _adviser_environment(repo)
+    env = agents.own_environment(repo)
     running, failed = {}, []  # running: number -> (part, _Tool or _Request)
     try:
         for number, (part, question) in enumerate(jobs):
@@ -905,13 +945,6 @@ def _diff(repo, since, main, files):
         kept.append("\n[diff truncated at %d KB; %d more files and %d more bytes omitted]\n"
                     % (DIFF_LIMIT // 1000, unseen, left))
     return "".join(kept)
-
-
-def _adviser_environment(repo):
-    """This environment without GIT_DIR and the like and without what belongs to this session."""
-    of_git = set(repo.git("rev-parse", "--local-env-vars").split())
-    return {name: value for name, value in os.environ.items()
-            if name not in of_git and not _SESSION.fullmatch(name)}
 
 
 def _keep_answer(repo, part, job):

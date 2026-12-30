@@ -18,6 +18,7 @@ from vetolib.repo import Attention
 PLANS = ".shared_agent/plans"
 LOOKS = ".shared_agent/looks"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+LONGEST_NAME = 120  # characters: a tag is a file name too
 # What follows "plan", "code" or "code-<feature>" in the name of a file of one round of advice.
 _ROUND = r"-([1-9][0-9]*)(?:\.md|\.task\.md|\.md\.part)"
 
@@ -38,13 +39,15 @@ def _written_at(path):
 
 def valid_name(repo, version):
     """True if `version` can name a version: an ASCII letter or digit, then ASCII letters, digits,
-    ".", "_", "-" and "+", and a name that Git accepts for a tag."""
-    return (_NAME.fullmatch(version) is not None
+    ".", "_", "-" and "+", at most LONGEST_NAME characters, and a name that Git accepts for a tag."""
+    return (len(version) <= LONGEST_NAME and _NAME.fullmatch(version) is not None
             and repo.git("check-ref-format", "refs/tags/" + version, ok=False).returncode == 0)
 
 
 def require_name(repo, version):
     """`version`, if it can name a version (valid_name). Raises Attention otherwise."""
+    if len(version) > LONGEST_NAME:  # before anything is looked at under that name
+        raise Attention("version name is too long (at most %d characters)" % LONGEST_NAME)
     if not valid_name(repo, version):
         raise Attention('"%s" cannot name a version. The name is the tag and the name of the plan: ASCII '
                         "letters, digits, '.', '_', '-' and '+', starting with a letter or a digit, and one "
@@ -163,7 +166,7 @@ def since(repo, record):
     found = []
     for ref in listed.split("\n"):
         name = ref.removeprefix("refs/tags/")
-        if _NAME.fullmatch(name) and (repo.root / PLANS / (name + ".md")).is_file():
+        if len(name) <= LONGEST_NAME and _NAME.fullmatch(name) and (repo.root / PLANS / (name + ".md")).is_file():
             commit = tagged(repo, name)
             if commit:
                 found.append((int(repo.git("rev-list", "--count", "%s..%s" % (commit, main))), name, commit))
@@ -210,14 +213,23 @@ def untested(repo, record, since_commit):
             if entry.get("kind") == "in" and entry.get("tested") is not True and entry.get("main") in newer]
 
 
-def tested_at(record, main_commit):
-    """When exactly `main_commit` was first tested, as the record has it, or None if it never was.
+def tier_of(entry):
+    """What was run on the commit of an "in" or "preview" entry: "full", "fast", "docs" (documentation
+    only, so nothing) or "none". An older veto did not say: what it tested passed the full test."""
+    return entry.get("test_tier") or ("full" if entry.get("tested") is True else "none")
 
-    An "in" entry of it that was tested gives its "at". A "preview" entry that was tested may have
-    taken over an earlier result, so it gives its "tested_at", or its "at" without one.
+
+def tested_at(record, main_commit, sig=None):
+    """When exactly `main_commit` first passed the full test, as the record has it, or None if it never did.
+    With `sig`, config.test_sig() of the commands now, a full test of other commands does not count; an
+    entry of an older veto, which did not note the commands, does.
+
+    An "in" entry of it that passed gives its "at". A "preview" entry that did may have taken over an
+    earlier result, so it gives its "tested_at", or its "at" without one.
     """
     for entry in record:
-        if entry.get("main") == main_commit and entry.get("tested") is True:
+        if entry.get("main") == main_commit and entry.get("tested") is True and tier_of(entry) == "full" \
+                and (sig is None or "test_tier" not in entry or entry.get("test_sig") == sig):
             if entry.get("kind") == "in":
                 return entry["at"]
             if entry.get("kind") == "preview":

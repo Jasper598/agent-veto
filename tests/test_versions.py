@@ -47,8 +47,7 @@ class NamesPlansAndTags(Case):
             self.write("plans/%s.md" % name, content)
         for name, said in (("v2", "there is no plan for v2"), ("empty", "is empty"), ("blank", "is empty"),
                            ("latin", "cannot be read"), ("../v1", "cannot name"),
-                           # Too long for a file name: Windows says that there is none of that name.
-                           ("v" * 300, "there is no plan" if helpers.WINDOWS else "cannot be read")):
+                           ("v" * 300, "too long"), ("v" * 121, "too long"), ("v" * 120, "there is no plan")):
             with self.subTest(name=name), self.assertRaisesRegex(Attention, said):
                 versions.plan(self.repo, name)
 

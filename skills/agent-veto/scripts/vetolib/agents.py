@@ -1,8 +1,8 @@
-"""The AI tools on this computer and in Orca (handbook 4.6), and asking an adviser over an
-OpenAI-compatible API (handbook 4.3).
+"""The AI tools on this computer and in Orca (handbook 4.6), and asking a model over an OpenAI-compatible
+API, as an adviser (handbook 4.3) or a writer.
 
 discover_catalog() only reads: it asks Orca and the tools for their lists, each with a short limit of
-time. ask_api() reads the key from the variable that the "api" row names, only then, sends it to that
+time. chat() reads the key from the variable that the "api" row names, only then, sends it to that
 address and nowhere else, and blanks it in whatever comes back before that is shown.
 """
 
@@ -27,6 +27,10 @@ LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "op
           "antigravity": "Antigravity", "cursor": "Cursor"}
 ORCA_TIMEOUT = 4  # seconds for Orca to say what it has
 LIST_TIMEOUT = 3  # seconds for a tool to list its models
+# What belongs to the session that runs veto. Logins and settings stay: HOME, PATH, ANTHROPIC_*, XDG_*,
+# CLAUDE_CONFIG_DIR, and the CLAUDE_CODE_ variables of a token, a provider or a certificate.
+_SESSION = re.compile(r"CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AGENT_SDK_VERSION|ORCA_.*|"
+                      r"CLAUDE_CODE_(?!OAUTH_|USE_|SKIP_|CLIENT_|CERT_).*")
 
 # Common OpenAI-compatible APIs: (id, label, address, the variable that usually holds the key, models).
 # Suggestions only: model names change, and the owner can type any.
@@ -87,6 +91,14 @@ def orca_repo(repo, ask=orca):
     except (OSError, subprocess.TimeoutExpired) as error:
         why = "cannot be asked: %s" % error
     return None, why
+
+
+def own_environment(repo):
+    """This environment for a program that veto starts to write or to give advice: without GIT_DIR and the
+    like, and without what belongs to the session that runs veto."""
+    of_git = set(repo.git("rev-parse", "--local-env-vars").split())
+    return {name: value for name, value in os.environ.items()
+            if name not in of_git and not _SESSION.fullmatch(name)}
 
 
 # --- what is here
@@ -173,7 +185,8 @@ def discover_catalog(repo):
          "installed": [{"agent", "label", "where": "orca", "cli" or "both", "can_write",
                         "can_advise_orca", "can_advise_local",
                         "models": [{"id", "label", "efforts": [str], "default_effort"}]}],
-         "api_templates": [{"id", "label", "api_base", "api_key_env", "env_present", "models": [str]}]}
+         "api_templates": [{"id", "label", "api_base", "api_key_env", "env_present", "models": [str],
+                            "can_write", "can_advise"}]}
         No value of an environment variable is in it.
     """
     on_path = [name for name in COMMANDS if proc.which(name, cwd=repo.root)]
@@ -190,7 +203,7 @@ def discover_catalog(repo):
         names = pool.submit(from_orca, "agent", "installed", "--json")
         models = pool.submit(from_orca, "agent", "models", "--json")
         names, models = _orca_agents(names.result()), _orca_models(models.result())
-        known = set(names or models)  # what Orca says it can start
+        known = set(names) | set(models)  # what Orca says it can start
         listing = {name: pool.submit(_printed, repo, [name, "models"], LIST_TIMEOUT, env)
                    for name in ("opencode", "opencode2") if name in on_path and not models.get(name)}
         for name, printed in listing.items():
@@ -206,7 +219,8 @@ def discover_catalog(repo):
             "can_write": True, "can_advise_orca": in_orca and agent in known,
             "can_advise_local": agent in LOCAL and agent in on_path, "models": models.get(agent, [])})
     templates = [{"id": ident, "label": label, "api_base": base, "api_key_env": variable,
-                  "env_present": not variable or bool(os.environ.get(variable)), "models": list(suggested)}
+                  "env_present": not variable or bool(os.environ.get(variable)), "models": list(suggested),
+                  "can_write": True, "can_advise": True}  # veto write and veto look ask them
                  for ident, label, base, variable, suggested in TEMPLATES]
     return {"in_orca": in_orca, "installed": installed, "api_templates": templates}
 
@@ -222,48 +236,66 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
     """A redirect could carry the key to another host or over plain http, so none is followed."""
 
     def redirect_request(self, request, response, code, message, headers, new_url):
-        raise urllib.error.HTTPError(request.full_url, code, "redirects are disabled for adviser API requests to "
-                                     "protect credentials", headers, response)
+        raise urllib.error.HTTPError(request.full_url, code, "redirects are disabled for API requests to protect "
+                                     "credentials", headers, response)
 
 
-def ask_api(adviser, prompt, timeout):
-    """What the "api" adviser answers to `prompt`, asked with POST <api_base>/chat/completions.
+def api_key(role, kind="adviser"):
+    """The key of the "api" `role`, from the variable that it names; "" for one that needs none.
+
+    Raises:
+        Attention: the variable is not set or holds what no key has. The message never holds the key.
+    """
+    if not role.api_key_env:
+        return ""
+    key = os.environ.get(role.api_key_env, "").strip()
+    if not key:
+        raise Attention("Environment variable %s is not set for %s %s" % (role.api_key_env, kind, role.model))
+    if not re.fullmatch(r"[!-~]+", key):  # http.client would quote it in its error
+        raise Attention("Environment variable %s holds spaces or characters that no key has" % role.api_key_env)
+    return key
+
+
+def chat(role, messages, timeout, kind="adviser"):
+    """What the "api" `role` answers to `messages`, asked with POST <api_base>/chat/completions.
 
     Args:
+        messages: the list of {"role", "content"} of the request.
         timeout: seconds that any one step of the connection may take.
+        kind: "adviser" or "writer", for messages.
 
     Raises:
         Attention: the variable with the key is not set, the address cannot be reached or says no, or
-            the answer is cut off or empty. The message never holds the key.
+            the answer is not complete: only one that ends with finish_reason "stop" counts. The message
+            never holds the key.
     """
-    key = ""
-    if adviser.api_key_env:
-        key = os.environ.get(adviser.api_key_env, "").strip()
-        if not key:
-            raise Attention("Environment variable %s is not set for adviser %s" % (adviser.api_key_env, adviser.model))
-        if not re.fullmatch(r"[!-~]+", key):  # http.client would quote it in its error
-            raise Attention("Environment variable %s holds spaces or characters that no key has" % adviser.api_key_env)
-    problem = config.api_base_problem(adviser.api_base)
+    key = api_key(role, kind)
+    problem = config.api_base_problem(role.api_base)
     if problem:
-        raise Attention("the api_base of adviser %s %s" % (adviser.model, problem))
+        raise Attention("the api_base of %s %s %s" % (kind, role.model, problem))
     try:
-        return _answer_of(_post(adviser, key, prompt, timeout))
+        return _answer_of(_post(role, key, messages, timeout))
     except Attention as error:
         raise Attention(_masked(str(error), key)) from None
     except Exception as error:  # whatever the network and the other side do is one kind of failure
         raise Attention(_masked("the API could not be asked: %s" % (error,), key)) from None
 
 
-def _post(adviser, key, prompt, timeout):
-    """The body of the reply to `prompt`, as bytes."""
-    url = adviser.api_base.rstrip("/") + "/chat/completions"
+def ask_api(adviser, prompt, timeout):
+    """chat() of one message, `prompt`, to an adviser."""
+    return chat(adviser, [{"role": "user", "content": prompt}], timeout)
+
+
+def _post(role, key, messages, timeout):
+    """The body of the reply to `messages`, as bytes."""
+    url = role.api_base.rstrip("/") + "/chat/completions"
     handlers = [_NoRedirects()]
     if urlsplit(url).hostname in config.LOOPBACK:
         handlers.append(urllib.request.ProxyHandler({}))  # a proxy of the environment would get the key
     opener = urllib.request.build_opener(*handlers)
-    body = {"model": adviser.model, "messages": [{"role": "user", "content": prompt}]}
-    if adviser.effort:
-        body["reasoning_effort"] = adviser.effort
+    body = {"model": role.model, "messages": messages}
+    if role.effort:
+        body["reasoning_effort"] = role.effort
     while True:
         request = urllib.request.Request(url, json.dumps(body).encode(), method="POST", headers={
             "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "agent-veto"})
@@ -293,9 +325,12 @@ def _error_text(error):
 
 
 def _answer_of(reply):
-    """The text of the first choice in the reply of a chat completion."""
+    """The text of the first choice in the reply of a chat completion, which has to be complete."""
     try:
-        choice = json.loads(reply)["choices"][0]
+        body = json.loads(reply)
+        if isinstance(body, dict) and body.get("error") is not None:
+            raise Attention("the API reported an error: %s" % json.dumps(body["error"], ensure_ascii=False))
+        choice = body["choices"][0]
         content, reason = choice["message"].get("content"), choice.get("finish_reason")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         raise Attention("the API sent no answer that veto can read: %s"
@@ -305,6 +340,9 @@ def _answer_of(reply):
                           and part.get("type") in (None, "text") and isinstance(part.get("text"), str))
     if reason in _CUT_OFF:
         raise Attention("the answer was cut off (finish_reason %s), so it does not count" % reason)
+    if reason != "stop":
+        said = "there is no finish_reason" if reason is None else "finish_reason %s" % reason
+        raise Attention("the API did not say that the answer is complete (%s), so it does not count" % said)
     if not isinstance(content, str) or not content.strip():
         raise Attention("the API sent an empty answer")
     return content

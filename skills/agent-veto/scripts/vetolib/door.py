@@ -274,13 +274,14 @@ def settle(repo, state):
     if known and repo.is_ancestor(was, now):
         approval = state.approval(was, now)
         if approval is not None:
+            ran = {name: approval[name] for name in ("test_tier", "test_sig") if name in approval}
             return state.append("in", main=now, branches=approval.get("branches", []),
                                 tested=approval.get("tested", False), owner=approval.get("owner"),
                                 answer=approval.get("answer"), outside=approval.get("outside", False),
-                                healed=True)
+                                healed=True, **ran)
         if _remote_has(repo, now):
             return state.append("in", main=now, branches=[], tested=False, owner=None, answer=None,
-                                outside=True, healed=True)
+                                outside=True, healed=True, test_tier="none", test_sig=None)
         commits = _listing(repo, was, now)
         facts = "%s moved outside the door, from %s to %s:%s" % (base, was, now, _lines(commits))
         raise Outside(
@@ -295,7 +296,8 @@ def settle(repo, state):
         was, now, commits)
 
 
-def land(repo, state, old, new, branches, tested, owner=None, answer=None, outside=False, move=None):
+def land(repo, state, old, new, branches, tested, owner=None, answer=None, outside=False, move=None, tier=None,
+         sig=None):
     """Let `new` into the base branch: write the approval, move the branch, record it.
 
     Call only while holding state.lock(), after settle(). Wherever it is cut off, running again
@@ -311,6 +313,9 @@ def land(repo, state, old, new, branches, tested, owner=None, answer=None, outsi
         move: how to move the branch, called as move(old, new); repo.fast_forward by default.
             Pass another for the owner's uncommitted work, or `lambda old, new: None` when the
             branch is already at `new`.
+        tier: what was run on exactly `new`: "full", "fast", "docs" (documentation only, nothing) or
+            "none". None records no such thing.
+        sig: config.test_sig() of the commands, where tier is "full".
 
     Returns:
         The "in" entry that was added.
@@ -323,6 +328,8 @@ def land(repo, state, old, new, branches, tested, owner=None, answer=None, outsi
     """
     info = {"branches": list(branches), "tested": tested, "owner": owner, "answer": answer,
             "outside": outside}
+    if tier is not None:
+        info.update(test_tier=tier, test_sig=sig)
     state.approve(old, new, **info)
     (move or repo.fast_forward)(old, new)
     now = repo.branch_tip(repo.base)

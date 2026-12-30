@@ -7,6 +7,7 @@ Everything is imported here at the top: a batch may bring in a new veto while th
 """
 
 import contextlib
+import fnmatch
 import os
 import signal
 import subprocess
@@ -40,6 +41,11 @@ REASONS = {
     "withdrawn": ("withdrawn, its branch was deleted", "Nothing to fix. If it is still wanted, make the "
                   "branch again at that commit and hand it in."),
 }
+# A change of one of these needs a test run whatever docs_globs says: it can change what runs, or what an AI is
+# told. In small letters; "*" stands for any text, "/" included.
+NOT_DOCS = ("skill.md", "*/skill.md", "agents.md", "*/agents.md", "claude.md", "*/claude.md", "prompts/*",
+            "*/prompts/*", ".github/*", "skills/*/scripts/*", "skills/*/hooks/*", "*.py", "*.sh", "*.toml", "*.yml",
+            "*.yaml", "*.json", "*.cmd", "*.bat", "*.ps1")
 # The other way to be withdrawn, under the same "why" in the record.
 GONE = ("withdrawn, its commit is not in the repository any more",
         "Nothing to fix. If it is still wanted, make the change again and hand it in.")
@@ -176,12 +182,39 @@ def _round(repo, state, settings, waiting, told):
     if not batch:
         return
     _check_room(repo, base, heads[-1])
-    if settings.test:
-        _test_and_let_in(repo, state, settings, batch, heads, told)
+    tier = _tier(repo, settings, base, heads[-1])
+    if tier in ("fast", "full"):
+        _test_and_let_in(repo, state, settings, batch, heads, told, tier)
     else:
-        print("No test command is configured; letting in without a test run: %s" % _names(batch), flush=True)
+        if tier == "docs":
+            print("Only documentation changed, so no test is run: %s" % _names(batch), flush=True)
+        else:
+            print("No test command is configured; letting in without a test run: %s" % _names(batch), flush=True)
         stop_if(told)
-        _let_in(repo, state, heads, batch, tested=False)
+        _let_in(repo, state, heads, batch, tier)
+
+
+def _tier(repo, settings, base, head):
+    """What is run for the batch that takes `base` to `head`: "none", "docs" (nothing), "fast" or "full"."""
+    if not settings.test:
+        return "none"
+    if settings.policy.skip_tests_for_docs and _only_docs(repo, settings, base, head):
+        return "docs"
+    return "fast" if settings.policy.use_fast_test_on_merge and settings.fast_test else "full"
+
+
+def _only_docs(repo, settings, base, head):
+    """True if all that differs between `base` and `head` is documentation: files that docs_globs names and none
+    of NOT_DOCS, none of them one that runs, a link or a submodule, before or after."""
+    fields = repo.git("diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", base, head).split("\0")
+    changed = list(zip(fields[::2], fields[1::2]))  # ":<old mode> <new mode> ...", then the path
+    for info, path in changed:
+        if not set(info.removeprefix(":").split(" ")[:2]) <= {"000000", "100644"}:
+            return False
+        if not config.matches(path, settings.docs_globs) \
+                or any(fnmatch.fnmatchcase(path.casefold(), pattern) for pattern in NOT_DOCS):
+            return False
+    return bool(changed)
 
 
 def _combine(repo, state, base, ready):
@@ -256,17 +289,21 @@ def _how_to_clear(repo, home, main):
             "to let them in (veto allow) or move them away." % (repo.base, main))
 
 
-def _test_and_let_in(repo, state, settings, batch, heads, told):
-    """Test the whole batch. If it fails, halve until one draft is found that breaks what passed."""
+def _test_and_let_in(repo, state, settings, batch, heads, told, tier):
+    """Test the whole batch. If it fails, halve until one draft is found that breaks what passed. Every run of
+    the search uses the commands of the first one, also for a part that holds only documentation."""
+    commands = settings.setup + (settings.fast_test if tier == "fast" else settings.test)
+
     def test(number):
-        print("Testing %s ..." % (_names(batch[:number]) or "%s itself" % repo.base), flush=True)
-        result = run_tests(repo, state, settings, heads[number], told)
+        print("Testing %s%s ..." % (_names(batch[:number]) or "%s itself" % repo.base,
+                                    " with the fast test" if tier == "fast" else ""), flush=True)
+        result = run_tests(repo, state, settings, heads[number], told, commands)
         stop_if(told)  # nothing is let in or sent back after that
         return result
 
     failed = test(len(batch))
     if failed.passed:
-        _let_in(repo, state, heads, batch, tested=True)
+        _let_in(repo, state, heads, batch, tier, settings)
         return
     passing, failing = 0, len(batch)  # heads[passing] passes or is main; heads[failing] fails
     while failing - passing > 1:
@@ -277,7 +314,7 @@ def _test_and_let_in(repo, state, settings, batch, heads, told):
         else:
             failing, failed = middle, result
     if passing:
-        _let_in(repo, state, heads, batch[:passing], tested=True)
+        _let_in(repo, state, heads, batch[:passing], tier, settings)
     else:
         # Nothing has passed since the failure: is it the change, or is it this computer?
         alone = test(0)
@@ -291,9 +328,11 @@ def _test_and_let_in(repo, state, settings, batch, heads, told):
     _refuse(state, batch[failing - 1], "tests", [failed.note] if failed.note else [], failed.log)
 
 
-def _let_in(repo, state, heads, batch, tested):
-    """Move main from heads[0] to what holds all of `batch`, which is the front of the batch."""
-    door.land(repo, state, heads[0], heads[len(batch)], [entry["branch"] for entry in batch], tested)
+def _let_in(repo, state, heads, batch, tier, settings=None):
+    """Move main from heads[0] to what holds all of `batch`, which is the front of the batch, and passed what
+    `tier` says. `settings` gives the commands of a full test run."""
+    door.land(repo, state, heads[0], heads[len(batch)], [entry["branch"] for entry in batch], tier != "none",
+              tier=tier, sig=config.test_sig(settings) if tier == "full" else None)
     for entry in batch:
         state.drop(entry)
 
@@ -336,11 +375,12 @@ def _shell_commands(commands):
     try:
         return [proc.shell_command(command) for command in commands]
     except ValueError as error:
-        raise Attention("a command of setup or test in %s cannot be run: %s" % (config.PATH, error)) from None
+        raise Attention("a command of setup, test or fast_test in %s cannot be run: %s"
+                        % (config.PATH, error)) from None
 
 
-def run_tests(repo, state, settings, commit, told):
-    """One full test run of `commit`: `setup`, then `test`, on a fresh temporary checkout.
+def run_tests(repo, state, settings, commit, told, commands=None):
+    """One test run of `commit` on a fresh temporary checkout: `commands`, or `setup` and then `test`.
 
     Each command runs in a shell (sh; cmd.exe on Windows) at the top of the checkout, without the GIT_
     variables, without the variables that hold the keys of the advisers (what is tested is not trusted
@@ -354,6 +394,7 @@ def run_tests(repo, state, settings, commit, told):
     Args:
         settings: what config.load() gives.
         told: the list that stoppable() gives.
+        commands: what to run instead of the full test, as merge does with fast_test.
 
     Returns:
         A Run.
@@ -361,7 +402,7 @@ def run_tests(repo, state, settings, commit, told):
     Raises:
         KeyboardInterrupt: a signal was noted in `told`.
     """
-    commands = _shell_commands(settings.setup + settings.test)
+    commands = _shell_commands(settings.setup + settings.test if commands is None else commands)
     folder = repo.root / ".shared_agent" / "logs"
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / ("%s-%s.log" % (timestamp().replace(":", ""), commit[:12]))
@@ -417,7 +458,7 @@ def log_tail(path):
 
 
 def _how_it_is_in(repo, record, commit):
-    """"in" or "in, not tested" if `commit` is in main, else None.
+    """"in", with what was not run for it, if `commit` is in main, else None.
 
     Main as far as the record goes: what somebody moved there outside the door is not "in", and
     the branch may even be gone.
@@ -428,7 +469,10 @@ def _how_it_is_in(repo, record, commit):
             if repo.git("merge-base", "--is-ancestor", commit, entry["main"], ok=False).returncode:
                 break
             # The oldest move that has it brought it in. "init": it was there before veto.
-            words = "in" if entry.get("tested", True) else "in, not tested"
+            tier = versions.tier_of({"tested": True, **entry})  # an "init" entry says neither
+            words = {"fast": "in, passed fast tests (full tests not run on this commit yet)",
+                     "docs": "in, tests skipped for docs-only change (full tests not run on this commit yet)",
+                     "none": "in, not tested"}.get(tier, "in")
     return words
 
 

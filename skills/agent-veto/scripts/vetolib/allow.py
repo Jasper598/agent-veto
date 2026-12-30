@@ -76,7 +76,7 @@ def _warn_about_secrets(repo, old, new, allowed):
 def _land(repo, state, old, new, branches, answer, **options):
     """door.land() on the owner's word, then say what came in."""
     try:
-        door.land(repo, state, old, new, branches, False, answer.words, answer.id, **options)
+        door.land(repo, state, old, new, branches, False, answer.words, answer.id, tier="none", **options)
     except Attention as refused:
         raise Attention("%s was not moved:\n%s\nSee to what is named there, then run the same command again."
                         % (repo.base, refused)) from None
