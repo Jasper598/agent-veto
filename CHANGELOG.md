@@ -3,6 +3,32 @@
 The notable changes to agent-veto, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version is a Git tag `vX.Y.Z`.
 
+## [0.6.0] - 2026-12-30
+
+Every AI gets a name and a job, writers can work over an API, and everyday merges can run a quicker test.
+
+### Added
+
+- `veto write <branch> --task-file <file>`: a writer that is an API or your own command makes the change on a
+  branch, in a workspace of its own. The whole answer of an API writer is checked before anything is written.
+- A lead (`[lead]`), and a `name` and a `role_prompt` for every writer and reviewer, which veto passes on;
+  `--writer` and `--adviser` pick by number or name.
+- `[policy]` switches for the steps of the workflow, and `[[rules]]` of your own for writers, reviewers or
+  everyone.
+- `fast_test` for everyday merges, and `skip_tests_for_docs` for changes of documentation alone (off unless
+  you turn it on). `veto release` still passes only a `main` that passed the full `test`.
+- `veto panel` sets up the lead, writers, reviewers, switches and rules, with drop-down lists for tool, model
+  and effort.
+- The READMEs show a setup that needs API keys and no AI coding tool.
+- `python tests/run.py --fast` for a quick check, which GitHub Actions runs first, and `--jobs`.
+
+### Changed
+
+- `veto status` shows the lead and the rules that are on, and follows the switches.
+- A version name of more than 120 characters is refused with a clear message.
+- On Windows the tests run at most four files at once and the power-cut tests take turns, so that they no
+  longer starve each other on GitHub's computers.
+
 ## [0.5.0] - 2026-12-29
 
 Native Windows: one repository for Windows, macOS and Linux.
@@ -130,6 +156,7 @@ The locked main branch, and tests in batches.
   owner's word opens it again.
 - The agent skill that the lead AI follows (`skills/agent-veto/SKILL.md`).
 
+[0.6.0]: https://github.com/Jasper598/agent-veto/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Jasper598/agent-veto/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Jasper598/agent-veto/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/Jasper598/agent-veto/compare/v0.3.1...v0.3.2

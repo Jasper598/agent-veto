@@ -464,6 +464,9 @@ class Runner(helpers.TestCase):
         self.assertEqual(run.side_by_side(33, True, None), (4, told))
         self.assertEqual(run.side_by_side(1, True, 16), (4, {}))  # a file alone has nobody beside it
         self.assertEqual(run.side_by_side(33, False, 16), (33, {}))
+        self.assertEqual(run.side_by_side(33, True, 32, 16), (16, told))  # --jobs
+        self.assertEqual(run.side_by_side(33, True, 32, 1), (1, {}))
+        self.assertEqual(run.side_by_side(33, False, 32, 3), (3, {}))
         runner = self.folder / "run.py"  # and the files get what they are told
         shutil.copy(Path(__file__).with_name("run.py"), runner)
         check = ("import os, unittest\n\n\nclass Told(unittest.TestCase):\n    def test_told(self):\n"
@@ -475,6 +478,9 @@ class Runner(helpers.TestCase):
             os.environ.pop("VETO_TEST_OUTER_PARALLEL", None)  # as this test may have been told itself
             done = self.run_tests(runner)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        done = self.run_tests(runner, "--jobs", "0")
+        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+        self.assertIn("--jobs needs a number from 1", done.stderr)
 
     def test_a_git_that_cannot_be_run_stops_it(self):
         if helpers.WINDOWS:

@@ -322,14 +322,14 @@ class Updates(helpers.TestCase):
 
     def test_this_version_asks_the_address_that_releases_are_published_in(self):
         self.assertEqual((vetolib.VERSION, vetolib.RELEASES_URL),
-                         ("0.5.0", "https://github.com/Jasper598/agent-veto.git"))
+                         ("0.6.0", "https://github.com/Jasper598/agent-veto.git"))
         seen = self.folder / "seen"
         # A git that only notes what it was asked: nothing goes online.
         with self.fake_git("SEEN = %r\n" % str(seen) + NOTE_ASKED), self.published():
             said = updates.advice()
         self.assertEqual(seen.read_text(encoding="utf-8"), "args: -c credential.helper= ls-remote --tags --refs %s\n"
                          % vetolib.RELEASES_URL)
-        self.assertIn("veto 99.0.0 is out and this is veto 0.5.0", said)
+        self.assertIn("veto 99.0.0 is out and this is veto 0.6.0", said)
         self.assertIn("It is at %s." % vetolib.RELEASES_URL, said)
 
     def test_the_environment_variable_takes_the_place_of_the_published_address(self):

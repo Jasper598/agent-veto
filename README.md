@@ -41,7 +41,8 @@ so and makes writing them the first version.
 **You need:** Git 2.29+, Python 3.11+ (no other packages), Windows, macOS or Linux (on Windows: Git for
 Windows, no WSL), and at least one AI coding tool that can write code, installed and signed in: Claude Code
 (`claude`), Codex (`codex`), OpenCode (`opencode`) or any agent turned on in Orca. Another tool outside Orca
-works through [its command line in the settings](#use-any-ai-you-have).
+works through [its command line in the settings](#use-any-ai-you-have). No coding tool at all?
+[API keys are enough](#no-coding-tool-api-keys-are-enough).
 
 ### Way 1 (recommended): in Orca, the best experience, with no terminal commands
 
@@ -103,16 +104,48 @@ A page opens in your browser, served by your own computer only (`127.0.0.1`), wi
 - **See where things stand:** whether `main` is locked, which version is open, what is waiting, which
   branches were sent back (with the end of their test output) and what to do next. It opens even in safe
   mode or with a broken settings file, and says what is wrong.
-- **Choose your AIs with a few clicks:** pick, reorder or type in who writes and who reviews. It lists the
-  tools found on your computer and has ready-made entries for DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter
-  and a local Ollama, and says whether each key is set (never showing it). Saving changes only the writers,
-  the reviewers and the language of the advice: your test command and the other settings of the door stay
-  as they were (comments in the file are not kept). The next writer task uses the new choice.
+- **Set up your team.** Three kinds of AI, each under a name you choose: the **Lead coordinator**, who plans,
+  hands out the work and checks it but writes no code; the **Writers**, who write it; and the **Reviewers**,
+  who give the second opinions. Say in a few words what each one is good at or should watch for: veto sends
+  that along with the tasks and looks, and `veto status` shows the lead its own part.
+- **Pick from drop-down lists.** Tool, model and effort are lists of what is found on your computer and in
+  Orca, with ready-made entries for DeepSeek, Zhipu GLM, Qwen, Kimi, OpenRouter and a local Ollama; type one
+  in yourself where a list lacks it. The page says whether each key is set, never showing it.
+- **Writers over an API.** A writer can be nothing but an API key: `veto write` sends it the task and the
+  files you name, checks its answer and commits it on a branch of its own.
+- **Your project's rules on one wall.** Turn the built-in steps on or off with a click (the look at the
+  plan, the look at the code, the quick test on merge, no test run for documentation alone) and add or
+  delete rules of your own, such as "Add no dependency without asking", for writers, reviewers or everyone.
+  The test commands are shown but cannot be changed there, so a stray click cannot switch testing off.
 - **Decisions stay in the chat.** The page has no button that starts a version, lets an untested change in
   or tags a release, so a stray click in a browser cannot get past the door.
 
+Saving rewrites `.shared_agent/config.toml` with your team, the language of the advice, the switches and the
+rules; the test commands and the other settings of the door stay as they were, but comments that you wrote
+in the file are not kept. The next tasks and looks use the new choices.
+
 Close it with `Ctrl+C` in its terminal, or ask your AI to. `--no-open` leaves the browser closed and
 `--port` chooses the port.
+
+## Quick daily merges, full check at release
+
+Full tests can be slow, and running all of them for every small change wastes time. Two settings make daily
+work quicker while a release is still checked in full:
+
+- **`fast_test`:** a quicker command, such as your unit tests alone. `veto merge` then runs `setup` and
+  `fast_test` instead of the full `test`.
+- **`skip_tests_for_docs`:** off unless you turn it on. Changes of documentation alone (`*.md`, `docs/**`,
+  `LICENSE`, `.gitignore`, or what your `docs_globs` names) then get in without a test run. Code, scripts,
+  settings files and AI instructions such as `SKILL.md` or `CLAUDE.md` never count as documentation.
+
+Whatever got in this way, `veto release` runs your full `test` on `main` before it tags anything, unless
+exactly that `main` has passed it already. `veto merge` says which test each change got, and veto records
+it.
+
+> [!IMPORTANT]
+> If merging into `main` puts your project live at once (a website or service that deploys from `main`),
+> keep the full tests on every merge: give no `fast_test`, or set `use_fast_test_on_merge = false`, and leave
+> `skip_tests_for_docs` off. There a merge *is* your release.
 
 ## Use any AI you have
 
@@ -136,8 +169,10 @@ changes of the version (a very large diff is cut off).
 Pick the AIs in the [dashboard](#your-dashboard-veto-panel), or write them into `.shared_agent/config.toml`
 yourself: change only the `[[writers]]` and `[[advisers]]` tables and keep `base`, `setup` and `test` as
 they are. Each table is one way to reach an AI: `agent` and `model`, or `command`, or
-`api_base` with `model` and `api_key_env`. The lead uses the first writer; reviewers are asked in order.
-Model names change, so use the ones that your account offers.
+`api_base` with `model` and `api_key_env`. A table may also have a `name` and a `role_prompt`, which veto
+passes on. The lead takes the first writer, or one whose name fits the task better
+(`veto write --writer <number or name>` picks one); reviewers are asked in order. Model names change, so use
+the ones that your account offers.
 
 **DeepSeek:** OpenCode writes, DeepSeek reviews over its API. Connect DeepSeek in OpenCode once
 (`opencode auth login`), and put your key in `DEEPSEEK_API_KEY` for the API.
@@ -176,8 +211,9 @@ api_key_env = "ZHIPUAI_API_KEY"
 place of `my-agent`. A reviewing command runs in a throwaway copy of your project, with your permissions:
 it reads the question on standard input and prints its answer (or writes it to the file that
 `$VETO_OUTPUT_FILE` names, `%VETO_OUTPUT_FILE%` [on Windows](#on-windows)). The question is UTF-8 text, and
-the answer must be too. A writing command is run by your lead AI in the writer's workspace, with the task
-on standard input. Commands and APIs are asked from your computer, also inside Orca.
+the answer must be too. A writing command is run by `veto write` in a workspace of its own, with the task on
+standard input, and commits its change there. Commands and APIs are asked from your computer, also inside
+Orca.
 
 ```toml
 [[writers]]
@@ -191,6 +227,72 @@ agent = "api"
 model = "qwen3-coder"
 api_base = "http://127.0.0.1:11434/v1"
 ```
+
+### No coding tool? API keys are enough
+
+Writers and reviewers can both be APIs, so nothing but API keys is needed. Save this as
+`.shared_agent/config.toml` in your project, with your own test commands, and set `DEEPSEEK_API_KEY` and
+`ZHIPUAI_API_KEY` ([on Windows](#on-windows), as below):
+
+```toml
+base = "main"                        # the branch that veto locks
+test = ["npm test"]                  # your full tests: veto release always runs them
+fast_test = ["npm run test:unit"]    # quicker tests for every merge (leave out to run test each time)
+test_minutes = 10
+language = "English"
+
+[lead]                               # who leads: veto status shows this to whoever takes over
+name = "Lead coordinator"
+model = "deepseek-v4-pro"
+api_base = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+role_prompt = "Split the work into small tasks and report in short, plain words."
+
+[[writers]]
+name = "Main writer"
+agent = "api"
+model = "deepseek-v4-pro"
+api_base = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+role_prompt = "Make the smallest change that does the task, and test it."
+
+[[advisers]]
+name = "Second opinion"
+agent = "api"
+model = "glm-5.4"
+api_base = "https://open.bigmodel.cn/api/paas/v4"
+api_key_env = "ZHIPUAI_API_KEY"
+role_prompt = "Look for bugs, missing tests and anything risky."
+
+[policy]
+skip_tests_for_docs = false          # true: changes of documentation alone get in without a test run
+use_fast_test_on_merge = true        # veto merge runs fast_test, veto release runs test
+require_plan_look = true
+require_code_look = true
+
+[[rules]]
+text = "Add no third-party dependency without asking the owner."
+
+[[rules]]
+text = "Write code comments in English."
+scope = "writers"
+```
+
+Then run veto yourself, or let any chat AI do it for you. Write the plan of the version in
+`.shared_agent/plans/v0.1.0.md` and each writer's task in a file of its own, such as
+`.shared_agent/tasks/subtract.md`:
+
+```bash
+veto init --yes                      # keeps your config.toml and locks main
+veto look plan v0.1.0                # the second opinion reads the plan
+veto start v0.1.0 --said "Yes, start v0.1.0"
+veto write subtract --task-file .shared_agent/tasks/subtract.md --file calc.py
+veto merge subtract
+```
+
+A writer over an API cannot open files: it gets the task, the list of the project's files and the files you
+name with `--file`. veto checks its whole answer before it writes anything, and `veto merge` tests the
+change like any other.
 
 ## One subscription is enough
 
@@ -255,7 +357,7 @@ can do all of this for you. What differs from macOS and Linux:
 - **A project moved from WSL or Linux** keeps its settings: where `setup` or `test` in
   `.shared_agent/config.toml` say `python3`, write `python`.
 
-**API keys** for a reviewer that is asked over an API: `$env:DEEPSEEK_API_KEY = "..."` in PowerShell, or
+**API keys** for a writer or reviewer that is asked over an API: `$env:DEEPSEEK_API_KEY = "..."` in PowerShell, or
 `set "DEEPSEEK_API_KEY=..."` in CMD, lasts as long as that window. `setx DEEPSEEK_API_KEY "..."` keeps it for
 new windows; open a new one, and restart your AI tool or Orca.
 
@@ -800,10 +902,15 @@ that no look is needed.
 |---------|---------|
 | `base` | the branch the door protects |
 | `setup` | commands run first in a fresh checkout, for example `["npm ci"]` (optional) |
-| `test` | your full test commands; with `[]`, every change is recorded as untested |
-| `test_minutes` | time limit for one full test run |
+| `test` | your full test commands, which a release always has to pass; with `[]`, every change is recorded as untested |
+| `fast_test` | quicker commands that `veto merge` runs instead of `test` (optional, only with `test`); see [Quick daily merges](#quick-daily-merges-full-check-at-release) |
+| `test_minutes` | time limit for one test run |
 | `language` | the language the advisers write in |
-| `writers`, `advisers` | one or more tables, each one way to reach an AI: `agent` and `model`, or `command`, or `api_base`, `model` and `api_key_env`; `effort` is optional. The lead uses the first writer, and advisers are asked in order. See [Use any AI you have](#use-any-ai-you-have) |
+| `writers`, `advisers` | one or more tables, each one way to reach an AI: `agent` and `model`, or `command`, or `api_base`, `model` and `api_key_env`; `effort`, `name` and `role_prompt` are optional. The lead uses the first writer unless another fits better, and advisers are asked in order. See [Use any AI you have](#use-any-ai-you-have) |
+| `[lead]` | who leads: `veto status` shows its `name` and `role_prompt` to whoever takes over (optional) |
+| `[policy]` | switches, each optional: `skip_tests_for_docs` (`false` unless set), `use_fast_test_on_merge`, `require_plan_look` and `require_code_look` (`true` unless set) |
+| `[[rules]]` | a rule of the project: `text`, `scope` (`all`, `writers` or `advisers`) and `enabled`; told to writers and reviewers, and shown by `veto status` (optional) |
+| `docs_globs` | what `skip_tests_for_docs` takes for documentation (optional; `*.md`, `docs/**`, `LICENSE`, `LICENSE.*`, `.gitignore`) |
 | `secrets_ok` | files that may hold made-up keys for tests (optional) |
 | `generated` | files left out of looks at the code (optional) |
 
@@ -819,17 +926,17 @@ fast-forward to commits that remote already has.
 | Command | What it does |
 |---------|--------------|
 | `veto status` | The door, the open version, what waits or was sent back, adviser workspaces to remove and what to do next. Runs no tests |
-| `veto panel [--port <n>] [--no-open]` | A page on this computer (`127.0.0.1`) that shows where the project stands, also in safe mode, and lets you choose the writers and reviewers. `Ctrl+C` stops it; `--no-open` leaves the browser closed |
+| `veto panel [--port <n>] [--no-open]` | A page on this computer (`127.0.0.1`) that shows where the project stands, also in safe mode, and lets you set up the lead, writers, reviewers and the project's rules. `Ctrl+C` stops it; `--no-open` leaves the browser closed |
 | `veto init` | List what installing would change; changes nothing |
 | `veto init --yes` | Install, or update after you updated veto. In safe mode, add `--said '<words>'` or `--item <n>` to end it |
 | `veto write <branch> --task-file <path> [--file <relpath>]... [--writer <number or name>]` | An API or `command` writer does a task on `<branch>`, in a workspace of its own; `--file` sends that file along. Needs an open version |
-| `veto merge <branch> ...` | Check and test the branches as one batch, let in what passes, send back the rest. Without a branch: what is waiting. Needs an open version |
+| `veto merge <branch> ...` | Check and test the branches as one batch (with `fast_test` where set), let in what passes, send back the rest. Without a branch: what is waiting. Needs an open version |
 | `veto allow [<branch>] --said '<words>'` | Let in one thing without tests, on your word (or `--item <n>`) |
 | `veto allow --outside --said '<words>'` | Claim commits that reached `main` from outside (or `--item <n>`) |
 | `veto look plan <version>` | A fresh AI looks at the plan. `--next` asks the next adviser; `--adviser <number or name>` picks one; `--name '<title>'` names it in Orca |
 | `veto look code <version>` | A fresh AI looks at the code. Also `--feature '<name>=<branch>,<branch>'`, once per feature |
 | `veto start <version> --said '<words>'` | Open a version on your yes (or `--item <n>`). `--no-look` skips the look at the plan |
-| `veto release <version>` | List what the version holds, testing `main` if it was not tested yet. `--no-look` skips the look at the code |
+| `veto release <version>` | List what the version holds, running the full `test` unless `main` passed it already. `--no-look` skips the look at the code |
 | `veto release <version> --said '<words>'` | Tag the version on your yes to that list (or `--item <n>`) |
 | `veto uninstall` | List what would be removed |
 | `veto uninstall --yes` | Remove it |
@@ -868,7 +975,10 @@ fast-forward to commits that remote already has.
 ## Development
 
 `python3 tests/run.py` (`python tests/run.py` on Windows) runs all tests: real Git and the real hook,
-stand-in AI CLIs, no model calls. GitHub Actions runs them on Linux, macOS and Windows. Changes are listed
+stand-in AI CLIs, no model calls. `python3 tests/run.py --fast` leaves out the slow files, for a check of a
+few seconds on Linux or macOS and of a few minutes on Windows. On Windows at most four test files run at once;
+a computer with more processors can take `python tests/run.py --jobs 8`. GitHub Actions runs both on Linux,
+macOS and Windows. Changes are listed
 in [CHANGELOG.md](CHANGELOG.md).
 
 ## License

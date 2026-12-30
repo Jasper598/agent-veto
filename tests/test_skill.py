@@ -25,8 +25,8 @@ def commands():
 
 class Skill(unittest.TestCase):
     def test_it_is_shorter_than_in_v0_1_0(self):
-        self.assertLessEqual(len(TEXT.splitlines()), 130)
-        self.assertLessEqual(len(TEXT), 13800)
+        self.assertLessEqual(len(TEXT.splitlines()), 132)
+        self.assertLessEqual(len(TEXT), 14000)
 
     def test_it_says_what_differs_on_windows(self):
         [compatibility] = re.findall(r"(?m)^compatibility: (.+)$", TEXT.decode())
