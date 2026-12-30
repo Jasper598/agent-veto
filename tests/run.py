@@ -3,7 +3,8 @@
     python3 tests/run.py [--fast] [--jobs N] [--git <folder with another git>] [test_file.py ...]
     python tests\\run.py ...                                        (on Windows)
 
---fast leaves out the files in SLOW and is done in a few seconds; files that are named run as named.
+--fast leaves out the files in SLOW, for a check of a few seconds on Linux and macOS and of a few minutes on
+Windows; files that are named run as named.
 
 On Windows no more than four files run at once, or one for each processor where there are fewer: starting a
 program is slow there, and many started at once only get in each other's way, as on the four processors of
@@ -78,7 +79,7 @@ def side_by_side(files, windows, processors, jobs=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Run the tests of agent-veto.")
-    parser.add_argument("--fast", action="store_true", help="leave out the slow files, for a check of a few seconds")
+    parser.add_argument("--fast", action="store_true", help="leave out the slow files, for a quick check")
     parser.add_argument("--jobs", type=int, metavar="N", help="run N test files at once: all of them, 4 on Windows")
     parser.add_argument("--git", metavar="DIR", help="use the git in this folder")
     parser.add_argument("files", nargs="*", help="test files to run; all by default")
