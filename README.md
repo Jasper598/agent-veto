@@ -105,7 +105,7 @@ A page opens in your browser, served by your own computer only (`127.0.0.1`), wi
   branches were sent back (with the end of their test output) and what to do next. It opens even in safe
   mode or with a broken settings file, and says what is wrong.
 - **Set up your team.** Three kinds of AI, each under a name you choose: the **Lead coordinator**, who plans,
-  hands out the work and checks it but writes no code; the **Writers**, who write it; and the **Reviewers**,
+  hands out the work and checks it but writes no code; the **Writers**, who write it; and the **Advisers**,
   who give the second opinions. Say in a few words what each one is good at or should watch for: veto sends
   that along with the tasks and looks, and `veto status` shows the lead its own part.
 - **Pick from drop-down lists.** Tool, model and effort are lists of what is found on your computer and in
@@ -115,7 +115,7 @@ A page opens in your browser, served by your own computer only (`127.0.0.1`), wi
   files you name, checks its answer and commits it on a branch of its own.
 - **Your project's rules on one wall.** Turn the built-in steps on or off with a click (the look at the
   plan, the look at the code, the quick test on merge, no test run for documentation alone) and add or
-  delete rules of your own, such as "Add no dependency without asking", for writers, reviewers or everyone.
+  delete rules of your own, such as "Add no dependency without asking", for writers, advisers or everyone.
   The test commands are shown but cannot be changed there, so a stray click cannot switch testing off.
 - **Decisions stay in the chat.** The page has no button that starts a version, lets an untested change in
   or tags a release, so a stray click in a browser cannot get past the door.

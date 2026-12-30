@@ -11,13 +11,13 @@ Every AI gets a name and a job, writers can work over an API, and everyday merge
 
 - `veto write <branch> --task-file <file>`: a writer that is an API or your own command makes the change on a
   branch, in a workspace of its own. The whole answer of an API writer is checked before anything is written.
-- A lead (`[lead]`), and a `name` and a `role_prompt` for every writer and reviewer, which veto passes on;
+- A lead (`[lead]`), and a `name` and a `role_prompt` for every writer and adviser, which veto passes on;
   `--writer` and `--adviser` pick by number or name.
-- `[policy]` switches for the steps of the workflow, and `[[rules]]` of your own for writers, reviewers or
+- `[policy]` switches for the steps of the workflow, and `[[rules]]` of your own for writers, advisers or
   everyone.
 - `fast_test` for everyday merges, and `skip_tests_for_docs` for changes of documentation alone (off unless
   you turn it on). `veto release` still passes only a `main` that passed the full `test`.
-- `veto panel` sets up the lead, writers, reviewers, switches and rules, with drop-down lists for tool, model
+- `veto panel` sets up the lead, writers, advisers, switches and rules, with drop-down lists for tool, model
   and effort.
 - The READMEs show a setup that needs API keys and no AI coding tool.
 - `python tests/run.py --fast` for a quick check, which GitHub Actions runs first, and `--jobs`.

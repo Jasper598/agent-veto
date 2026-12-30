@@ -73,7 +73,7 @@ Antigravity 是 $HOME/.gemini/config/skills/agent-veto），
 对你的 AI 说一句 **“打开 agent-veto 看板”**，或者在下载的本仓库里运行：macOS 和 Linux 上用 `python3 skills/agent-veto/scripts/veto.py -C "/path/to/your project" panel`，[Windows 上](#windows-上怎么用)用 `python skills/agent-veto/scripts/veto.py -C "C:\path\to\your project" panel`。浏览器里会打开一个页面，只由你自己的电脑提供（`127.0.0.1`），不用装任何东西。
 
 - **一眼看清现状：** 主分支锁好没有、哪个版本开着、谁在排队、哪些分支被退回（连测试输出的末尾一起）、下一步做什么。安全模式或设置文件写坏了也照样打开，并告诉你哪里出了问题。
-- **组一支队伍。** 三类角色，名字随你起：**总负责人（Lead Coordinator）**拆计划、派活、把关，不写代码；**写手（Writers）**写代码；**审阅顾问（Reviewers）**给第二意见。各写两句擅长什么、该盯什么：veto 会把它和任务、审阅材料一起发过去，负责人的那份由 `veto status` 显示给它看。
+- **组一支队伍。** 三类角色，名字随你起：**总负责人（Lead Coordinator）**拆计划、派活、把关，不写代码；**写手（Writers）**写代码；**独立顾问（Advisers）**给第二意见。各写两句擅长什么、该盯什么：veto 会把它和任务、审阅材料一起发过去，负责人的那份由 `veto status` 显示给它看。
 - **下拉菜单点选。** 工具、模型、强度都是下拉列表，列出你电脑和 Orca 里找到的，还备有 DeepSeek、智谱 GLM、千问、Kimi、OpenRouter 和本机 Ollama 的现成模板；列表里没有的可以手填。页面标明密钥设没设好（从不显示密钥本身）。
 - **接口写手。** 写手可以只是一把 API 密钥：`veto write` 把任务和你指定的文件发给它，检查它的回答，再提交到它自己的分支上。
 - **项目规矩墙。** 一键开关内置流程（看计划、看代码、合入时跑快测、纯文档免测），随手添加、删除你自己的规矩，例如“没经同意不加依赖”，可指定给写手、顾问或全部角色。测试命令只能看、不能改，点错了也关不掉测试。
