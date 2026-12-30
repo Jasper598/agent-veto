@@ -14,13 +14,16 @@ from vetolib import state as state_module
 from vetolib.repo import Attention
 from vetolib.state import remove_temporary_files
 
+# Each write reads the whole record, so more rounds cost their square: 50 still catch a log without its lock.
+ROUNDS = 50
+
 WRITER = """
 import sys
 from vetolib.repo import Repo
 from vetolib.state import State
 state = State(Repo(sys.argv[1]))
 sys.stdin.read()  # start together
-for number in range(150):
+for number in range(int(sys.argv[3])):
     state.append("note", who=sys.argv[2], number=number, padding="x" * 9000)
     state.hand_in("shared", "1" * 40)
     state.hand_in(sys.argv[2] + str(number % 5), "2" * 40)
@@ -96,7 +99,7 @@ class Times(helpers.TestCase):
 class Record(helpers.TestCase):
     def test_four_processes_writing_at_once_break_no_line(self):
         project = self.project()
-        writers = [helpers.python(WRITER, project.root, name) for name in "abcd"]
+        writers = [helpers.python(WRITER, project.root, name, ROUNDS) for name in "abcd"]
         for writer in writers:
             writer.stdin.close()
         for code, _, err in map(helpers.finish, writers):
@@ -104,7 +107,7 @@ class Record(helpers.TestCase):
         lines = (project.root / ".git/agent-veto/log.jsonl").read_bytes().splitlines()
         notes = [json.loads(line) for line in lines][1:]  # the first is init
         self.assertEqual(sorted((n["who"], n["number"]) for n in notes),
-                         [(who, number) for who in "abcd" for number in range(150)])
+                         [(who, number) for who in "abcd" for number in range(ROUNDS)])
         waiting = project.state().waiting()
         self.assertEqual(sorted(e["branch"] for e in waiting),
                          ["a0", "a1", "a2", "a3", "a4", "b0", "b1", "b2", "b3", "b4",

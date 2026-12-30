@@ -71,7 +71,8 @@ class Workflow(unittest.TestCase):
         text = (helpers.SKILL.parents[1] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("os: [ubuntu-latest, macos-latest, windows-latest]", text)
         self.assertIn("python-version: ['3.11', '3.13']", text)
-        self.assertEqual(re.findall(r"(\S+) tests/run\.py", text), ["python", "python"])  # the matrix and reftable
+        self.assertEqual(re.findall(r"(\S+) tests/run\.py(.*)", text),  # the matrix: quick, then all; reftable: all
+                         [("python", " --fast"), ("python", ""), ("python", "")])
 
 
 if __name__ == "__main__":

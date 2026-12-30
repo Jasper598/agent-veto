@@ -3,7 +3,7 @@ end of safe mode. A cut never leads into safe mode: run again, the command would
 
 Every scene is made once. For each change that a command makes there is a copy of the scene, in
 which the power goes right after that change; the command is run again, and what is then there is
-compared with what a run that was never cut leaves. All copies run side by side.
+compared with what a run that was never cut leaves. The copies run side by side, fewer of them on Windows.
 """
 
 import collections
@@ -271,8 +271,24 @@ SCENARIOS = {
 }
 
 
+def at_once(windows, told):
+    """(cuts, scenes) that run side by side; `told` is VETO_TEST_OUTER_PARALLEL. Each of them starts programs of
+    its own, which is slow on Windows: there two at a time, or one where tests/run.py says that other test files
+    run beside this one. Elsewhere a cut for each processor, and every scene."""
+    if not windows:
+        return os.cpu_count(), len(SCENARIOS)
+    return (1, 1) if told == "1" else (2, 2)
+
+
+class AtOnce(unittest.TestCase):
+    def test_on_windows_the_cuts_and_the_scenes_take_turns(self):
+        self.assertEqual(at_once(True, "1"), (1, 1))
+        self.assertEqual(at_once(True, None), (2, 2))
+        self.assertEqual(at_once(False, "1"), (os.cpu_count(), len(SCENARIOS)))
+
+
 class PowerCut(unittest.TestCase):
-    """All scenarios start at once, in setUpClass; each test looks at one of them."""
+    """setUpClass hands every scenario out, as many at once as at_once() says; each test looks at one of them."""
 
     @classmethod
     def setUpClass(cls):
@@ -290,8 +306,9 @@ class PowerCut(unittest.TestCase):
         path.start()
         cls.addClassCleanup(path.stop)
         env = dict(os.environ)
-        pool = ThreadPoolExecutor(max_workers=os.cpu_count())
-        drivers = ThreadPoolExecutor(max_workers=len(SCENARIOS))
+        cuts, scenes = at_once(helpers.WINDOWS, os.environ.get("VETO_TEST_OUTER_PARALLEL"))
+        pool = ThreadPoolExecutor(max_workers=cuts)
+        drivers = ThreadPoolExecutor(max_workers=scenes)
         cls.addClassCleanup(pool.shutdown)
         cls.addClassCleanup(drivers.shutdown)
         cls.results = {}

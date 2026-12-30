@@ -37,6 +37,8 @@ jobs:
           python -V
           git --version
           python -c "import platform; print(platform.platform())"
+      # The quick check first, so that it is known to work on all three systems.
+      - run: python tests/run.py --fast
       - run: python tests/run.py
 
   reftable:
