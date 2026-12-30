@@ -75,6 +75,24 @@ class PanelCase(merge_helpers.ShopCase):
                         data if isinstance(data, bytes) else json.dumps(data).encode())
 
 
+class ThePage(helpers.TestCase):
+    def test_every_choice_is_made_from_a_real_list(self):
+        page = panel.PAGE.decode()
+        self.assertNotRegex(page, r'(?i)datalist|<input[^>]*\slist=|[{,]\s*"?list"?\s*:|setAttribute\("list"')
+        self.assertIn('el("select"', page)
+        for words in ("✏️ 手填其他工具 / Custom...", "✏️ 手填其他模型 / Custom model...", "✏️ 手填 / Custom...",
+                      "默认 / Default", "自定义兼容接口 / Custom URL"):
+            self.assertIn(words, page)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed, so the script of the page is not read")
+    def test_the_script_of_the_page_has_no_syntax_errors(self):
+        script_file = self.folder / "page.js"
+        script_file.write_text(re.search(r"(?s)<script>(.*)</script>", panel.PAGE.decode())[1], encoding="utf-8")
+        done = subprocess.run([shutil.which("node"), "--check", str(script_file)], capture_output=True,
+                              encoding="utf-8", errors="replace")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
 class OnlyTheOwner(PanelCase):
     def test_the_printed_link_is_the_way_in(self):
         project, opened = self.shop(), queue.Queue()
@@ -222,6 +240,18 @@ class Polling(PanelCase):
         self.assertEqual(re.findall(r"innerHTML|insertAdjacentHTML|outerHTML|document\.write|\beval\(|"
                                     r"new Function|DOMParser|createContextualFragment", page), [])
 
+    def test_a_key_in_a_command_of_the_settings_does_not_reach_the_page(self):
+        project = self.project()
+        line = "echo " + KEY
+        project.configure(setup=[line], test=[line], fast_test=[line])
+        server = self.serve(project)
+        code, _, text = self.ask(server.port, "/api/status", headers={"X-Veto-Token": server.token})
+        self.assertEqual(code, 200, text)
+        self.assertNotIn(KEY, text)
+        shown = json.loads(text)["config"]
+        for name in ("setup", "test", "fast_test"):
+            self.assertIn("***", shown[name][0], name)
+
     def test_it_answers_when_things_are_wrong(self):
         project = self.shop()
         server = self.serve(project)
@@ -238,6 +268,11 @@ class Polling(PanelCase):
         found = told()
         self.assertIsNone(found["config"])
         self.assertIn(".shared_agent/config.toml cannot be read", found["config_error"])
+        self.assertFalse(found["config_readable"])  # nothing of it could be kept: the page saves nothing
+        settings.write_text(usable.replace('base = "main"', 'base = "other"'), encoding="utf-8")
+        found = told()
+        self.assertEqual((found["config"], found["config_readable"]), (None, True))  # saving can put this right
+        self.assertIn('base is "other"', found["config_error"])
         settings.write_text(usable, encoding="utf-8")
 
         hook = project.root / ".git/hooks/reference-transaction"
@@ -267,6 +302,7 @@ class Polling(PanelCase):
         found = self.status(self.serve(self.project(door=False)))
         self.assertEqual((found["initialized"], found["door"]["state"], found["config"], found["errors"]),
                          (False, "not_installed", None, []))
+        self.assertFalse(found["config_readable"])  # there is no file yet
         self.assertIn("veto init", found["next_steps"][0])
 
 
@@ -300,6 +336,60 @@ class Saving(PanelCase):
         self.assertEqual(self.save(server, {"writers": writers, "advisers": advisers})[0], 200)
         self.assertEqual(config.load(project.repo()).language, "简体中文")  # none sent: the one there stays
 
+    def test_the_lead_named_roles_switches_and_rules_are_saved_and_the_rest_stays(self):
+        project = self.project()
+        project.configure(test=["python3 -m unittest"], fast_test=["python3 -m unittest test_quick"],
+                          docs_globs=["*.md", "notes/**"], setup=["echo ready"], test_minutes=7,
+                          secrets_ok=["tests/fixtures/*"], generated=["*.lock"])
+        before = config.load(project.repo())
+        server = self.serve(project)
+        lead = {"mode": "cli", "agent": "claude", "model": "some-model", "effort": "high", "name": "总负责人",
+                "role_prompt": "汇报用大白话。\n拆活前先给主人看计划。"}
+        writers = [{"mode": "api", "agent": "api", "api_base": "https://api.deepseek.com", "model": "deepseek-chat",
+                    "api_key_env": "DEEPSEEK_API_KEY", "name": "主力写手", "role_prompt": "只改后端。"},
+                   {"mode": "command", "command": 'my-agent "$VETO_PROMPT_FILE"', "name": "前端专家"}]
+        advisers = [{"mode": "cli", "agent": "codex", "model": "gpt-6.3-astra", "name": "安全审核官",
+                     "role_prompt": "先看会不会丢数据。"}]
+        policy = {"skip_tests_for_docs": True, "use_fast_test_on_merge": False, "require_plan_look": False,
+                  "require_code_look": False}
+        rules = [{"id": "", "text": "给主人汇报一律用大白话短句", "enabled": True, "scope": "all"},
+                 {"id": "", "text": "不引入新依赖，\n除非主人同意。", "enabled": True, "scope": "writers"},
+                 {"id": "", "text": "Read the diff twice.", "enabled": True, "scope": "advisers"}]
+        roles = {"writers": writers, "advisers": advisers}
+        code, _, text = self.save(server, {**roles, "lead": lead, "language": "简体中文", "policy": policy,
+                                           "rules": rules})
+        self.assertEqual(code, 200, text)
+        after = config.load(project.repo())
+        self.assertEqual(json.loads(text), {"ok": True, "config": status.settings_dict(after)})
+        for name in ("base", "setup", "test", "fast_test", "docs_globs", "test_minutes", "secrets_ok", "generated"):
+            self.assertEqual(getattr(after, name), getattr(before, name), name)
+        self.assertEqual((after.lead.name, after.lead.role_prompt), ("总负责人", lead["role_prompt"]))
+        self.assertEqual([(row.mode, row.name, row.role_prompt) for row in after.writers],
+                         [("api", "主力写手", "只改后端。"), ("command", "前端专家", "")])
+        self.assertEqual([(row.name, row.role_prompt) for row in after.advisers], [("安全审核官", "先看会不会丢数据。")])
+        self.assertEqual((after.policy.to_dict(), after.language), (policy, "简体中文"))
+        self.assertEqual([(rule.id, rule.text, rule.scope) for rule in after.rules],
+                         [("r%d" % number, rule["text"], rule["scope"]) for number, rule in enumerate(rules, 1)])
+        shown = self.status(server)["config"]
+        self.assertEqual(shown, status.settings_dict(after))
+
+        # Put in another order, one switched off, one for others, one taken out. No lead is sent: it stays.
+        changed = [{**shown["rules"][2], "scope": "all"}, {**shown["rules"][0], "enabled": False}]
+        code, _, text = self.save(server, {**roles, "rules": changed})
+        self.assertEqual(code, 200, text)
+        after = config.load(project.repo())
+        self.assertEqual([(rule.id, rule.enabled, rule.scope) for rule in after.rules],
+                         [("r3", True, "all"), ("r1", False, "all")])
+        self.assertEqual((after.lead.name, after.policy.to_dict(), after.language), ("总负责人", policy, "简体中文"))
+
+        # null takes the lead out; the switches and rules that are not sent stay.
+        code, _, text = self.save(server, {**roles, "lead": None})
+        self.assertEqual(code, 200, text)
+        last = config.load(project.repo())
+        self.assertEqual((last.lead, last.policy, last.rules), (None, after.policy, after.rules))
+        for name in ("test", "fast_test", "docs_globs", "setup", "secrets_ok", "generated"):
+            self.assertEqual(getattr(last, name), getattr(before, name), name)
+
     def test_anything_else_is_refused_and_the_file_stays(self):
         project = self.project()
         project.configure(test=["python3 -m unittest"])
@@ -307,14 +397,23 @@ class Saving(PanelCase):
         before = settings.read_bytes()
         server = self.serve(project)
         gate = ({"test": ""}, {"setup": []}, {"base": "other"}, {"secrets_ok": []}, {"generated": []},
-                {"test_minutes": 90}, {"api_key": KEY}, {KEY: ""})
+                {"test_minutes": 90}, {"api_key": KEY}, {KEY: ""}, {"fast_test": []}, {"docs_globs": ["*"]})
         rows = (("writers", {**WRITER, "test": ""}), ("advisers", {**ADVISER, "api_key": KEY}),
                 ("advisers", {**ADVISER, "api_base": "http://api.example.invalid/v1"}),
                 ("advisers", {**ADVISER, "api_key_env": KEY}), ("writers", {**ADVISER, "agent": "claude"}),
-                ("writers", {"mode": "command", "command": "tool --key " + KEY}))
+                ("writers", {"mode": "command", "command": "tool --key " + KEY}),
+                ("writers", {**WRITER, "role_prompt": "use " + KEY}), ("advisers", {**ADVISER, "name": KEY}),
+                ("writers", {**WRITER, "fast_test": []}))
+        sections = (("lead", {**WRITER, "test": []}), ("lead", "claude"),
+                    ("lead", {**WRITER, "role_prompt": "use " + KEY}), ("lead", {**WRITER, "api_key": KEY}),
+                    ("policy", {"test": []}), ("policy", {"skip_all": True}), ("policy", {KEY: True}),
+                    ("policy", {"require_code_look": "no"}), ("policy", "off"), ("policy", []),
+                    ("rules", [{"text": "use " + KEY}]), ("rules", [{"text": "Be brief.", "api_key": KEY}]),
+                    ("rules", [{"text": ""}]), ("rules", [{"text": "Be brief.", "scope": "lead"}]),
+                    ("rules", "Be brief."), ("rules", ["Be brief."]))
         refused = [{**ROLES, **more} for more in gate] + [{**ROLES, name: [row]} for name, row in rows] + [
             {**ROLES, "writers": []}, {**ROLES, "writers": "claude"}, {**ROLES, "language": 7},
-            {"writers": [WRITER]}, [ROLES]]
+            {"writers": [WRITER]}, [ROLES]] + [{**ROLES, name: value} for name, value in sections]
         for data in refused:
             code, _, text = self.save(server, data)
             self.assertEqual((code, json.loads(text)["ok"]), (400, False), data)
